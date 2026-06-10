@@ -1,4 +1,4 @@
-fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let _config = ferric::run()?;
-    Ok(())
+#[rocket::main]
+async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+    ferric::run().await
 }
