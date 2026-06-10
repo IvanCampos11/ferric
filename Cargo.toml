@@ -7,6 +7,7 @@ edition = "2021"
 rocket = { version = "0.5", features = ["json"] }
 dotenvy = "0.15"
 tracing = "0.1"
-tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
-sqlx = { version = "0.8", features = ["runtime-tokio", "sqlite"] }
+async-trait = "0.1"
+sqlx = { version = "0.8", features = ["runtime-tokio", "sqlite", "time"] }
 serde = { version = "1", features = ["derive"] }
+time = "0.3"
