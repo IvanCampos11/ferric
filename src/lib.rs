@@ -20,7 +20,7 @@ pub async fn run() -> Result<(), Box<dyn Error + Send + Sync>> {
 	let database = init_db(&config).await?;
 	run_migrations(&database).await?;
 
-	let app = build_web_app(&config);
+	let app = build_web_app(&config, database);
 	launch_server(app).await?;
 
 	Ok(())
@@ -55,7 +55,7 @@ async fn init_db(config: &AppConfig) -> Result<sqlx::SqlitePool, Box<dyn Error +
 }
 
 async fn run_migrations(database: &sqlx::SqlitePool) -> Result<(), Box<dyn Error + Send + Sync>> {
-	info!(connection_count = database.size(), "running migrations");
+	info!("running migrations");
 
 	sqlite_migrations::run(database).await.map_err(|error| {
 		std::io::Error::other(format!("database migrations failed: {error}"))
@@ -65,14 +65,14 @@ async fn run_migrations(database: &sqlx::SqlitePool) -> Result<(), Box<dyn Error
 	Ok(())
 }
 
-fn build_web_app(config: &AppConfig) -> Rocket<Build> {
+fn build_web_app(config: &AppConfig, database: sqlx::SqlitePool) -> Rocket<Build> {
 	info!(host = %config.server.host, port = config.server.port, "building web app");
 
 	let figment: Figment = rocket::Config::figment()
 		.merge(("address", config.server.host.clone()))
 		.merge(("port", config.server.port));
 
-	rocket::custom(figment)
+	rocket::custom(figment).manage(database)
 }
 
 async fn launch_server(app: Rocket<Build>) -> Result<(), rocket::Error> {

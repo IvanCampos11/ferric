@@ -61,7 +61,7 @@ impl From<AppError> for ApiError {
 
 			AppError::BadRequest(msg) => ApiError::new(Status::BadRequest, "bad_request", msg),
 
-			AppError::Database(ref db_err) => {
+			AppError::Database(db_err) => {
 				error!(err = %db_err, "database error");
 				ApiError::new(
 					Status::InternalServerError,
@@ -70,7 +70,7 @@ impl From<AppError> for ApiError {
 				)
 			}
 
-			AppError::Internal(ref msg) => {
+			AppError::Internal(msg) => {
 				error!(err = %msg, "internal error");
 				ApiError::new(
 					Status::InternalServerError,
