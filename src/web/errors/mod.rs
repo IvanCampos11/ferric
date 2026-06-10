@@ -32,6 +32,8 @@ pub struct ApiError {
 	pub body: ApiErrorBody,
 }
 
+pub type ApiResult<T> = Result<T, ApiError>;
+
 impl ApiError {
 	fn new(status: Status, error: &'static str, message: impl Into<String>) -> Self {
 		Self {
