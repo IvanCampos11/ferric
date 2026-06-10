@@ -1,3 +1,4 @@
 pub mod password;
 
-pub use password::{Argon2PasswordHasher, PasswordHasher};
+pub use crate::core::services::PasswordHasher;
+pub use password::Argon2PasswordHasher;

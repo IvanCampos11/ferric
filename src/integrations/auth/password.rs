@@ -3,12 +3,7 @@ use argon2::{Argon2, PasswordHasher as Argon2PasswordHasherTrait, PasswordVerifi
 use secrecy::{ExposeSecret, SecretString};
 
 use crate::core::error::AppError;
-
-pub trait PasswordHasher: Send + Sync {
-	fn hash_password(&self, password: SecretString) -> Result<String, AppError>;
-
-	fn verify_password(&self, password: SecretString, password_hash: &str) -> Result<bool, AppError>;
-}
+use crate::core::services::PasswordHasher;
 
 #[derive(Clone, Debug, Default)]
 pub struct Argon2PasswordHasher {
