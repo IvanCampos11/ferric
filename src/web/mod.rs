@@ -1,13 +1,30 @@
 use crate::config::AppConfig;
+use crate::core::services::{AuthService, PasswordHasher};
+use crate::core::users::UserRepository;
+use crate::integrations::auth::{Argon2PasswordHasher, AuthTokenManager};
+use crate::integrations::sqlite::users_repo::SqliteUserRepository;
 use rocket::figment::Figment;
 use rocket::Build;
 use rocket::Rocket;
 use sqlx::SqlitePool;
+use std::sync::Arc;
 
+pub mod auth;
+pub mod dto;
 pub mod errors;
 pub mod routes;
 
 pub fn build_app(config: &AppConfig, database: SqlitePool) -> Rocket<Build> {
+	let user_repository: Arc<dyn UserRepository> =
+		Arc::new(SqliteUserRepository::new(database.clone()));
+	let password_hasher: Arc<dyn PasswordHasher> = Arc::new(Argon2PasswordHasher::new());
+	let token_manager = AuthTokenManager::new(
+		&config.auth.token_secret,
+		config.auth.access_token_ttl_seconds,
+	);
+	let auth_service = AuthService::new(user_repository, password_hasher);
+	let auth_state = auth::AuthState::new(auth_service.user_repository().clone(), token_manager);
+
 	let figment: Figment = rocket::Config::figment()
 		.merge(("address", config.server.host.clone()))
 		.merge(("port", config.server.port))
@@ -15,6 +32,8 @@ pub fn build_app(config: &AppConfig, database: SqlitePool) -> Rocket<Build> {
 
 	rocket::custom(figment)
 		.manage(database)
+		.manage(auth_service)
+		.manage(auth_state)
 		.mount("/", routes::routes())
 }
 

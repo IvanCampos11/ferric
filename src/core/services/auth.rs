@@ -66,6 +66,10 @@ impl AuthService {
 		}))
 	}
 
+	pub fn user_repository(&self) -> &Arc<dyn UserRepository> {
+		&self.user_repository
+	}
+
 }
 
 #[cfg(test)]
