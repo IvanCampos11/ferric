@@ -1,4 +1,4 @@
-#[rocket::main]
-async fn main() -> Result<(), rocket::Error> {
-    ferric::run().await
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let _config = ferric::run()?;
+    Ok(())
 }

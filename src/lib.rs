@@ -3,6 +3,6 @@ pub mod core;
 pub mod integrations;
 pub mod web;
 
-pub async fn run() -> Result<(), rocket::Error> {
-    Ok(())
+pub fn run() -> Result<config::AppConfig, config::ConfigError> {
+    config::load()
 }
