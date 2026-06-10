@@ -11,3 +11,5 @@ async-trait = "0.1"
 sqlx = { version = "0.8", features = ["runtime-tokio", "sqlite", "time"] }
 serde = { version = "1", features = ["derive"] }
 time = "0.3"
+argon2 = "0.5"
+secrecy = "0.8"
