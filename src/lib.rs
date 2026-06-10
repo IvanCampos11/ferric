@@ -1,5 +1,6 @@
 use crate::config::{AppConfig, EnvironmentMode};
 use crate::integrations::sqlite::db;
+use crate::integrations::sqlite::migrations as sqlite_migrations;
 use rocket::figment::Figment;
 use rocket::Build;
 use rocket::Rocket;
@@ -55,6 +56,12 @@ async fn init_db(config: &AppConfig) -> Result<sqlx::SqlitePool, Box<dyn Error +
 
 async fn run_migrations(database: &sqlx::SqlitePool) -> Result<(), Box<dyn Error + Send + Sync>> {
 	info!(connection_count = database.size(), "running migrations");
+
+	sqlite_migrations::run(database).await.map_err(|error| {
+		std::io::Error::other(format!("database migrations failed: {error}"))
+	})?;
+
+	info!("migrations complete");
 	Ok(())
 }
 
