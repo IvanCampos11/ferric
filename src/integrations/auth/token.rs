@@ -8,6 +8,7 @@ use crate::core::error::AppError;
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AuthTokenClaims {
 	pub sub: String,
+	pub jti: String,
 	pub exp: i64,
 }
 
@@ -28,11 +29,13 @@ impl AuthTokenManager {
 	}
 
 	pub fn issue_for_user(&self, user_id: &str) -> Result<String, AppError> {
+		let issued_at_nanos = OffsetDateTime::now_utc().unix_timestamp_nanos();
 		let expires_at = OffsetDateTime::now_utc()
 			.unix_timestamp()
 			.saturating_add(self.token_ttl_seconds);
 		let claims = AuthTokenClaims {
 			sub: user_id.to_string(),
+			jti: format!("{user_id}:{issued_at_nanos}"),
 			exp: expires_at,
 		};
 
@@ -43,6 +46,7 @@ impl AuthTokenManager {
 	pub fn validate(&self, token: &str) -> Result<AuthTokenClaims, AppError> {
 		let mut validation = Validation::new(Algorithm::HS256);
 		validation.validate_exp = true;
+		validation.leeway = 0;
 
 		decode::<AuthTokenClaims>(token, &self.decoding_key, &validation)
 			.map(|data| data.claims)
@@ -75,6 +79,7 @@ mod tests {
 
 		let claims = manager.validate(&token).expect("token should validate");
 		assert_eq!(claims.sub, "user_1");
+		assert!(claims.jti.starts_with("user_1:"));
 	}
 
 	#[test]

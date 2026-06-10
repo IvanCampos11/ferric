@@ -6,7 +6,10 @@ use secrecy::SecretString;
 
 use crate::core::services::{AuthenticateUserOutcome, AuthService};
 use crate::web::auth::{AuthState, CurrentUser};
-use crate::web::dto::auth::{AccessTokenDto, AuthenticatedUserDto, LoginRequest, LoginResponse, MeResponse};
+use crate::web::dto::auth::{
+	AccessTokenDto, AuthenticatedUserDto, LoginRequest, LoginResponse, LogoutResponse,
+	MeResponse,
+};
 use crate::web::errors::{ApiError, ApiResult};
 
 #[post("/auth/login", format = "json", data = "<request>")]
@@ -56,6 +59,16 @@ pub async fn post_login(
 	}
 }
 
+#[post("/auth/logout")]
+pub fn post_logout(
+	auth_state: &State<AuthState>,
+	current_user: CurrentUser,
+) -> ApiResult<Json<LogoutResponse>> {
+	auth_state.revoke_token_id(current_user.token_id());
+
+	Ok(Json(LogoutResponse { logged_out: true }))
+}
+
 #[rocket::get("/auth/me")]
 pub fn get_me(current_user: CurrentUser) -> ApiResult<Json<MeResponse>> {
 	Ok(Json(MeResponse {
@@ -82,7 +95,7 @@ mod tests {
 	use crate::integrations::sqlite::migrations;
 	use crate::integrations::sqlite::users_repo::SqliteUserRepository;
 
-	async fn build_test_client() -> Client {
+	async fn build_test_client(access_token_ttl_seconds: i64) -> Client {
 		let database = SqlitePoolOptions::new()
 			.max_connections(1)
 			.connect("sqlite::memory:")
@@ -120,7 +133,7 @@ mod tests {
 				},
 				auth: AuthConfig {
 					token_secret: "test-token-secret".to_string(),
-					access_token_ttl_seconds: 3600,
+					access_token_ttl_seconds,
 				},
 				environment: EnvironmentMode::Test,
 			},
@@ -134,7 +147,7 @@ mod tests {
 
 	#[rocket::async_test]
 	async fn login_issues_token_and_me_resolves_current_user() {
-		let client = build_test_client().await;
+		let client = build_test_client(3600).await;
 
 		let login_response = client
 			.post("/auth/login")
@@ -177,9 +190,93 @@ mod tests {
 
 	#[rocket::async_test]
 	async fn me_requires_bearer_token() {
-		let client = build_test_client().await;
+		let client = build_test_client(3600).await;
 
 		let response = client.get("/auth/me").dispatch().await;
+
+		assert_eq!(response.status(), Status::Unauthorized);
+	}
+
+	#[rocket::async_test]
+	async fn me_rejects_invalid_bearer_token() {
+		let client = build_test_client(3600).await;
+
+		let response = client
+			.get("/auth/me")
+			.header(Header::new("Authorization", "Bearer not-a-valid-token"))
+			.dispatch()
+			.await;
+
+		assert_eq!(response.status(), Status::Unauthorized);
+	}
+
+	#[rocket::async_test]
+	async fn logout_revokes_token_for_future_requests() {
+		let client = build_test_client(3600).await;
+
+		let login_response = client
+			.post("/auth/login")
+			.header(ContentType::JSON)
+			.body(r#"{"username":"alice","password":"correct-password"}"#)
+			.dispatch()
+			.await;
+		assert_eq!(login_response.status(), Status::Ok);
+
+		let login_body = login_response
+			.into_string()
+			.await
+			.expect("login response body should exist");
+		let login_json: Value = serde_json::from_str(&login_body)
+			.expect("login response should be valid json");
+		let token = login_json["token"]["access_token"]
+			.as_str()
+			.expect("login response should include access token")
+			.to_string();
+
+		let logout_response = client
+			.post("/auth/logout")
+			.header(Header::new("Authorization", format!("Bearer {token}")))
+			.dispatch()
+			.await;
+		assert_eq!(logout_response.status(), Status::Ok);
+
+		let me_after_logout = client
+			.get("/auth/me")
+			.header(Header::new("Authorization", format!("Bearer {token}")))
+			.dispatch()
+			.await;
+
+		assert_eq!(me_after_logout.status(), Status::Unauthorized);
+	}
+
+	#[rocket::async_test]
+	async fn me_rejects_expired_token() {
+		let client = build_test_client(-1).await;
+
+		let login_response = client
+			.post("/auth/login")
+			.header(ContentType::JSON)
+			.body(r#"{"username":"alice","password":"correct-password"}"#)
+			.dispatch()
+			.await;
+		assert_eq!(login_response.status(), Status::Ok);
+
+		let login_body = login_response
+			.into_string()
+			.await
+			.expect("login response body should exist");
+		let login_json: Value = serde_json::from_str(&login_body)
+			.expect("login response should be valid json");
+		let token = login_json["token"]["access_token"]
+			.as_str()
+			.expect("login response should include access token")
+			.to_string();
+
+		let response = client
+			.get("/auth/me")
+			.header(Header::new("Authorization", format!("Bearer {token}")))
+			.dispatch()
+			.await;
 
 		assert_eq!(response.status(), Status::Unauthorized);
 	}

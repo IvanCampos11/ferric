@@ -30,3 +30,8 @@ pub struct LoginResponse {
 pub struct MeResponse {
 	pub user: AuthenticatedUserDto,
 }
+
+#[derive(Debug, Serialize)]
+pub struct LogoutResponse {
+	pub logged_out: bool,
+}
