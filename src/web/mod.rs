@@ -15,29 +15,29 @@ pub mod errors;
 pub mod routes;
 
 pub fn build_app(config: &AppConfig, database: SqlitePool) -> Rocket<Build> {
-	let user_repository: Arc<dyn UserRepository> =
-		Arc::new(SqliteUserRepository::new(database.clone()));
-	let password_hasher: Arc<dyn PasswordHasher> = Arc::new(Argon2PasswordHasher::new());
-	let token_manager = AuthTokenManager::new(
-		&config.auth.token_secret,
-		config.auth.access_token_ttl_seconds,
-	);
-	let auth_service = AuthService::new(Arc::clone(&user_repository), password_hasher);
-	let auth_state = auth::AuthState::new(user_repository, token_manager);
+    let user_repository: Arc<dyn UserRepository> =
+        Arc::new(SqliteUserRepository::new(database.clone()));
+    let password_hasher: Arc<dyn PasswordHasher> = Arc::new(Argon2PasswordHasher::new());
+    let token_manager = AuthTokenManager::new(
+        &config.auth.token_secret,
+        config.auth.access_token_ttl_seconds,
+    );
+    let auth_service = AuthService::new(Arc::clone(&user_repository), password_hasher);
+    let auth_state = auth::AuthState::new(user_repository, token_manager);
 
-	let figment: Figment = rocket::Config::figment()
-		.merge(("address", config.server.host.clone()))
-		.merge(("port", config.server.port))
-		.merge(("cli_colors", false));
+    let figment: Figment = rocket::Config::figment()
+        .merge(("address", config.server.host.clone()))
+        .merge(("port", config.server.port))
+        .merge(("cli_colors", false));
 
-	rocket::custom(figment)
-		.manage(database)
-		.manage(auth_service)
-		.manage(auth_state)
-		.mount("/", routes::routes())
+    rocket::custom(figment)
+        .manage(database)
+        .manage(auth_service)
+        .manage(auth_state)
+        .mount("/", routes::routes())
 }
 
 pub async fn launch(app: Rocket<Build>) -> Result<(), rocket::Error> {
-	app.launch().await?;
-	Ok(())
+    app.launch().await?;
+    Ok(())
 }

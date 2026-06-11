@@ -9,24 +9,24 @@ pub mod integrations;
 pub mod web;
 
 pub async fn run() -> Result<(), Box<dyn Error + Send + Sync>> {
-	let config = config::load()?;
+    let config = config::load()?;
 
-	let database = init_db(&config).await?;
-	run_migrations(&database).await?;
+    let database = init_db(&config).await?;
+    run_migrations(&database).await?;
 
-	let app = web::build_app(&config, database);
-	web::launch(app).await?;
+    let app = web::build_app(&config, database);
+    web::launch(app).await?;
 
-	Ok(())
+    Ok(())
 }
 
 async fn init_db(config: &AppConfig) -> Result<sqlx::SqlitePool, Box<dyn Error + Send + Sync>> {
-	db::init(&config.database.url).await
+    db::init(&config.database.url).await
 }
 
 async fn run_migrations(database: &sqlx::SqlitePool) -> Result<(), Box<dyn Error + Send + Sync>> {
-	sqlite_migrations::run(database).await.map_err(|error| {
-		std::io::Error::other(format!("database migrations failed: {error}"))
-	})?;
-	Ok(())
+    sqlite_migrations::run(database)
+        .await
+        .map_err(|error| std::io::Error::other(format!("database migrations failed: {error}")))?;
+    Ok(())
 }

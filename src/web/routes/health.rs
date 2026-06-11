@@ -6,10 +6,10 @@ use crate::web::errors::ApiResult;
 
 #[derive(Debug, Serialize)]
 pub struct HealthResponse {
-	pub status: &'static str,
+    pub status: &'static str,
 }
 
 #[get("/health")]
 pub fn get_health() -> ApiResult<Json<HealthResponse>> {
-	Ok(Json(HealthResponse { status: "ok" }))
+    Ok(Json(HealthResponse { status: "ok" }))
 }

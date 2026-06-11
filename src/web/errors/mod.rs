@@ -1,6 +1,6 @@
 use rocket::http::Status;
 use rocket::request::Request;
-use rocket::response::{self, Response, Responder};
+use rocket::response::{self, Responder, Response};
 use rocket::serde::json::Json;
 use serde::Serialize;
 use tracing::error;
@@ -16,10 +16,10 @@ use crate::core::error::AppError;
 /// ```
 #[derive(Debug, Serialize)]
 pub struct ApiErrorBody {
-	/// Machine-readable error code.
-	pub error: &'static str,
-	/// Human-readable description safe to show callers.
-	pub message: String,
+    /// Machine-readable error code.
+    pub error: &'static str,
+    /// Human-readable description safe to show callers.
+    pub message: String,
 }
 
 /// HTTP-level error returned from route handlers.
@@ -28,67 +28,67 @@ pub struct ApiErrorBody {
 /// Constructed via `From<AppError>`, which ensures internal details are not leaked.
 #[derive(Debug)]
 pub struct ApiError {
-	pub status: Status,
-	pub body: ApiErrorBody,
+    pub status: Status,
+    pub body: ApiErrorBody,
 }
 
 pub type ApiResult<T> = Result<T, ApiError>;
 
 impl ApiError {
-	pub fn new(status: Status, error: &'static str, message: impl Into<String>) -> Self {
-		Self {
-			status,
-			body: ApiErrorBody {
-				error,
-				message: message.into(),
-			},
-		}
-	}
+    pub fn new(status: Status, error: &'static str, message: impl Into<String>) -> Self {
+        Self {
+            status,
+            body: ApiErrorBody {
+                error,
+                message: message.into(),
+            },
+        }
+    }
 }
 
 impl From<AppError> for ApiError {
-	fn from(err: AppError) -> Self {
-		match err {
-			AppError::NotFound => ApiError::new(
-				Status::NotFound,
-				"not_found",
-				"The requested resource was not found.",
-			),
+    fn from(err: AppError) -> Self {
+        match err {
+            AppError::NotFound => ApiError::new(
+                Status::NotFound,
+                "not_found",
+                "The requested resource was not found.",
+            ),
 
-			AppError::Unauthorized => ApiError::new(
-				Status::Unauthorized,
-				"unauthorized",
-				"Authentication is required.",
-			),
+            AppError::Unauthorized => ApiError::new(
+                Status::Unauthorized,
+                "unauthorized",
+                "Authentication is required.",
+            ),
 
-			AppError::BadRequest(msg) => ApiError::new(Status::BadRequest, "bad_request", msg),
+            AppError::BadRequest(msg) => ApiError::new(Status::BadRequest, "bad_request", msg),
 
-			AppError::Database(db_err) => {
-				error!(err = %db_err, "database error");
-				ApiError::new(
-					Status::InternalServerError,
-					"internal_error",
-					"An internal error occurred.",
-				)
-			}
+            AppError::Database(db_err) => {
+                error!(err = %db_err, "database error");
+                ApiError::new(
+                    Status::InternalServerError,
+                    "internal_error",
+                    "An internal error occurred.",
+                )
+            }
 
-			AppError::Internal(msg) => {
-				error!(err = %msg, "internal error");
-				ApiError::new(
-					Status::InternalServerError,
-					"internal_error",
-					"An internal error occurred.",
-				)
-			}
-		}
-	}
+            AppError::Internal(msg) => {
+                error!(err = %msg, "internal error");
+                ApiError::new(
+                    Status::InternalServerError,
+                    "internal_error",
+                    "An internal error occurred.",
+                )
+            }
+        }
+    }
 }
 
 impl<'r> Responder<'r, 'static> for ApiError {
-	fn respond_to(self, request: &'r Request<'_>) -> response::Result<'static> {
-		let status = self.status;
-		Response::build_from(Json(self.body).respond_to(request)?)
-			.status(status)
-			.ok()
-	}
+    fn respond_to(self, request: &'r Request<'_>) -> response::Result<'static> {
+        let status = self.status;
+        Response::build_from(Json(self.body).respond_to(request)?)
+            .status(status)
+            .ok()
+    }
 }
