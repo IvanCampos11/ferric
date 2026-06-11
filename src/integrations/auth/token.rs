@@ -2,6 +2,7 @@ use jsonwebtoken::errors::ErrorKind;
 use jsonwebtoken::{decode, encode, Algorithm, DecodingKey, EncodingKey, Header, Validation};
 use serde::{Deserialize, Serialize};
 use time::OffsetDateTime;
+use uuid::Uuid;
 
 use crate::core::error::AppError;
 
@@ -29,13 +30,12 @@ impl AuthTokenManager {
 	}
 
 	pub fn issue_for_user(&self, user_id: &str) -> Result<String, AppError> {
-		let issued_at_nanos = OffsetDateTime::now_utc().unix_timestamp_nanos();
 		let expires_at = OffsetDateTime::now_utc()
 			.unix_timestamp()
 			.saturating_add(self.token_ttl_seconds);
 		let claims = AuthTokenClaims {
 			sub: user_id.to_string(),
-			jti: format!("{user_id}:{issued_at_nanos}"),
+			jti: Uuid::new_v4().to_string(),
 			exp: expires_at,
 		};
 
@@ -79,7 +79,7 @@ mod tests {
 
 		let claims = manager.validate(&token).expect("token should validate");
 		assert_eq!(claims.sub, "user_1");
-		assert!(claims.jti.starts_with("user_1:"));
+		assert_eq!(claims.jti.len(), 36, "jti should be a UUID");
 	}
 
 	#[test]

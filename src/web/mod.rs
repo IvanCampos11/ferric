@@ -22,8 +22,8 @@ pub fn build_app(config: &AppConfig, database: SqlitePool) -> Rocket<Build> {
 		&config.auth.token_secret,
 		config.auth.access_token_ttl_seconds,
 	);
-	let auth_service = AuthService::new(user_repository, password_hasher);
-	let auth_state = auth::AuthState::new(auth_service.user_repository().clone(), token_manager);
+	let auth_service = AuthService::new(Arc::clone(&user_repository), password_hasher);
+	let auth_state = auth::AuthState::new(user_repository, token_manager);
 
 	let figment: Figment = rocket::Config::figment()
 		.merge(("address", config.server.host.clone()))

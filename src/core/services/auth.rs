@@ -1,14 +1,16 @@
 use std::sync::Arc;
 
+use async_trait::async_trait;
 use secrecy::SecretString;
 
 use crate::core::error::AppError;
 use crate::core::users::{User, UserRepository};
 
+#[async_trait]
 pub trait PasswordHasher: Send + Sync {
-	fn hash_password(&self, password: SecretString) -> Result<String, AppError>;
+	async fn hash_password(&self, password: SecretString) -> Result<String, AppError>;
 
-	fn verify_password(&self, password: SecretString, password_hash: &str) -> Result<bool, AppError>;
+	async fn verify_password(&self, password: SecretString, password_hash: &str) -> Result<bool, AppError>;
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -51,7 +53,8 @@ impl AuthService {
 
 		let is_valid_password = self
 			.password_hasher
-			.verify_password(password, &user.password_hash)?;
+			.verify_password(password, &user.password_hash)
+			.await?;
 
 		if !is_valid_password {
 			return Ok(AuthenticateUserOutcome::InvalidCredentials);
@@ -64,10 +67,6 @@ impl AuthService {
 		Ok(AuthenticateUserOutcome::Authenticated(AuthenticatedUser {
 			user,
 		}))
-	}
-
-	pub fn user_repository(&self) -> &Arc<dyn UserRepository> {
-		&self.user_repository
 	}
 
 }
@@ -108,12 +107,13 @@ mod tests {
 		should_verify: bool,
 	}
 
+	#[async_trait]
 	impl PasswordHasher for FakePasswordHasher {
-		fn hash_password(&self, _password: SecretString) -> Result<String, AppError> {
+		async fn hash_password(&self, _password: SecretString) -> Result<String, AppError> {
 			Ok("unused-test-hash".to_string())
 		}
 
-		fn verify_password(&self, password: SecretString, _password_hash: &str) -> Result<bool, AppError> {
+		async fn verify_password(&self, password: SecretString, _password_hash: &str) -> Result<bool, AppError> {
 			Ok(self.should_verify && password.expose_secret() == &self.expected_password)
 		}
 	}

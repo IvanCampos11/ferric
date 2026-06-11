@@ -1,9 +1,10 @@
-use std::collections::HashSet;
+use std::collections::HashMap;
 use std::ops::Deref;
 use std::sync::{Arc, Mutex};
 
 use rocket::http::Status;
 use rocket::request::{FromRequest, Outcome, Request};
+use time::OffsetDateTime;
 
 use crate::core::users::{User, UserRepository};
 use crate::integrations::auth::AuthTokenManager;
@@ -13,7 +14,9 @@ use crate::web::errors::{ApiError, ApiErrorBody};
 pub struct AuthState {
 	user_repository: Arc<dyn UserRepository>,
 	token_manager: AuthTokenManager,
-	revoked_token_ids: Arc<Mutex<HashSet<String>>>,
+	/// Maps jti -> expires_at (unix timestamp). Entries are lazily pruned on
+	/// each revocation so the set stays bounded to currently-valid tokens.
+	revoked_token_ids: Arc<Mutex<HashMap<String, i64>>>,
 }
 
 impl AuthState {
@@ -21,7 +24,7 @@ impl AuthState {
 		Self {
 			user_repository,
 			token_manager,
-			revoked_token_ids: Arc::new(Mutex::new(HashSet::new())),
+			revoked_token_ids: Arc::new(Mutex::new(HashMap::new())),
 		}
 	}
 
@@ -33,23 +36,35 @@ impl AuthState {
 		self.token_manager.token_ttl_seconds()
 	}
 
-	pub fn revoke_token_id(&self, token_id: &str) {
-		if let Ok(mut revoked_token_ids) = self.revoked_token_ids.lock() {
-			revoked_token_ids.insert(token_id.to_string());
+	/// Revoke a token by its jti. Also prunes entries for tokens that have
+	/// already expired naturally, keeping memory usage bounded.
+	pub fn revoke_token_id(&self, token_id: &str, expires_at: i64) {
+		match self.revoked_token_ids.lock() {
+			Ok(mut revoked) => {
+				let now = OffsetDateTime::now_utc().unix_timestamp();
+				revoked.retain(|_, exp| *exp > now);
+				revoked.insert(token_id.to_string(), expires_at);
+			}
+			Err(_) => {
+				tracing::error!("revoked_token_ids mutex is poisoned; logout may not take effect");
+			}
 		}
 	}
 
 	fn is_token_revoked(&self, token_id: &str) -> bool {
 		match self.revoked_token_ids.lock() {
-			Ok(revoked_token_ids) => revoked_token_ids.contains(token_id),
-			Err(_) => false,
+			Ok(revoked) => revoked.contains_key(token_id),
+			Err(_) => {
+				tracing::error!("revoked_token_ids mutex is poisoned; treating token as non-revoked");
+				false
+			}
 		}
 	}
 
 	async fn resolve_user_from_bearer_token(
 		&self,
 		token: &str,
-	) -> Result<(User, String), crate::core::error::AppError> {
+	) -> Result<(User, String, i64), crate::core::error::AppError> {
 		let claims = self.token_manager.validate(token)?;
 
 		if self.is_token_revoked(&claims.jti) {
@@ -64,7 +79,7 @@ impl AuthState {
 			return Err(crate::core::error::AppError::Unauthorized);
 		}
 
-		Ok((user, claims.jti))
+		Ok((user, claims.jti, claims.exp))
 	}
 }
 
@@ -72,11 +87,16 @@ impl AuthState {
 pub struct CurrentUser {
 	pub user: User,
 	token_id: String,
+	expires_at: i64,
 }
 
 impl CurrentUser {
 	pub fn token_id(&self) -> &str {
 		&self.token_id
+	}
+
+	pub fn expires_at(&self) -> i64 {
+		self.expires_at
 	}
 }
 
@@ -115,7 +135,9 @@ impl<'r> FromRequest<'r> for CurrentUser {
 		};
 
 		match auth_state.resolve_user_from_bearer_token(token).await {
-			Ok((user, token_id)) => Outcome::Success(CurrentUser { user, token_id }),
+			Ok((user, token_id, expires_at)) => {
+				Outcome::Success(CurrentUser { user, token_id, expires_at })
+			}
 			Err(crate::core::error::AppError::Unauthorized) => {
 				Outcome::Error((Status::Unauthorized, unauthorized_error()))
 			}

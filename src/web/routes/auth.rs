@@ -42,20 +42,16 @@ pub async fn post_login(
 				},
 			}))
 		}
-		AuthenticateUserOutcome::InvalidCredentials => Err(ApiError {
-			status: Status::Unauthorized,
-			body: crate::web::errors::ApiErrorBody {
-				error: "invalid_credentials",
-				message: "Invalid username or password.".to_string(),
-			},
-		}),
-		AuthenticateUserOutcome::DisabledAccount => Err(ApiError {
-			status: Status::Forbidden,
-			body: crate::web::errors::ApiErrorBody {
-				error: "account_disabled",
-				message: "This account is disabled.".to_string(),
-			},
-		}),
+		AuthenticateUserOutcome::InvalidCredentials => Err(ApiError::new(
+			Status::Unauthorized,
+			"invalid_credentials",
+			"Invalid username or password.",
+		)),
+		AuthenticateUserOutcome::DisabledAccount => Err(ApiError::new(
+			Status::Forbidden,
+			"account_disabled",
+			"This account is disabled.",
+		)),
 	}
 }
 
@@ -64,7 +60,7 @@ pub fn post_logout(
 	auth_state: &State<AuthState>,
 	current_user: CurrentUser,
 ) -> ApiResult<Json<LogoutResponse>> {
-	auth_state.revoke_token_id(current_user.token_id());
+	auth_state.revoke_token_id(current_user.token_id(), current_user.expires_at());
 
 	Ok(Json(LogoutResponse { logged_out: true }))
 }
@@ -110,6 +106,7 @@ mod tests {
 		let password_hasher = Argon2PasswordHasher::new();
 		let password_hash = password_hasher
 			.hash_password(SecretString::from("correct-password".to_string()))
+			.await
 			.expect("password hash should be created for tests");
 
 		repository
