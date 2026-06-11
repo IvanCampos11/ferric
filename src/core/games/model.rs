@@ -87,7 +87,7 @@ fn normalize_description(description: Option<String>) -> Option<String> {
     })
 }
 
-fn normalize_slug(slug: &str) -> Result<GameSlug, AppError> {
+pub(crate) fn normalize_slug(slug: &str) -> Result<GameSlug, AppError> {
     let lowered = slug.trim().to_ascii_lowercase();
     if lowered.is_empty() {
         return Err(AppError::BadRequest(
