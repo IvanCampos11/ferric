@@ -44,7 +44,7 @@ pub async fn start(pool: SqlitePool, config: Arc<Config>) -> Result<ManifestQueu
 }
 
 async fn build(pool: &SqlitePool, config: &Config, version_id: &str) -> Result<()> {
-    let chunk_size = config.manifest_chunk_size;
+    let layout = config.manifest_layout;
     let version = match super::get_version(pool, version_id).await {
         Ok(version) => version,
         Err(crate::error::Error::NotFound) => return Ok(()), // deleted meanwhile
@@ -63,7 +63,7 @@ async fn build(pool: &SqlitePool, config: &Config, version_id: &str) -> Result<(
 
     tracing::info!(game = %game.title, version = %version.name, "building manifest");
     let started = std::time::Instant::now();
-    let result = tokio::task::spawn_blocking(move || manifest::generate(&dir, chunk_size)).await;
+    let result = tokio::task::spawn_blocking(move || manifest::generate(&dir, layout)).await;
 
     match result {
         Ok(Ok(manifest)) => {
@@ -71,6 +71,7 @@ async fn build(pool: &SqlitePool, config: &Config, version_id: &str) -> Result<(
                 game = %game.title,
                 version = %version.name,
                 files = manifest.files.len(),
+                packs = manifest.packs.len(),
                 bytes = manifest.total_size,
                 elapsed = ?started.elapsed(),
                 "manifest ready"

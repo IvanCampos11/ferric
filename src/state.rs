@@ -5,6 +5,7 @@ use sqlx::SqlitePool;
 use crate::config::Config;
 use crate::library::scan::ScanReport;
 use crate::library::worker::ManifestQueue;
+use crate::library::ManifestCache;
 use crate::metadata::MetadataQueue;
 use crate::rate_limit::RateLimits;
 
@@ -16,6 +17,8 @@ pub struct AppState {
     pub config: Arc<Config>,
     pub limits: Arc<RateLimits>,
     pub manifests: ManifestQueue,
+    /// Recently parsed manifests, for chunk and pack downloads.
+    pub manifest_cache: ManifestCache,
     pub metadata: MetadataQueue,
     /// Result of the most recent library scan.
     pub last_scan: Arc<RwLock<Option<ScanReport>>>,

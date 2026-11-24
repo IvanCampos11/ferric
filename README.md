@@ -22,6 +22,8 @@ with a pairing code and downloads games in verified, resumable chunks.
   the chunks that changed.
 - **Chunked manifests.** Every version is indexed into 64 MiB chunks with a
   SHA-256 per chunk, so clients can download in parallel, resume, and repair.
+  Files under 1 MiB are bundled into packs of up to 16 MiB, so a game with
+  60,000 small files takes a few hundred requests, not 60,000.
 - **Device pairing.** Clients never handle passwords. The user approves a
   short code (`K7QF-M2XA`) in their browser, and the client can be revoked
   any time.
@@ -73,6 +75,14 @@ Put Ferric behind a TLS reverse proxy (Caddy, nginx, Traefik), set
 └── Hollow Knight/
     └── 1.5.78/
 ```
+
+### Removing games
+
+**Archive** hides a game from players and keeps everything. **Delete** (at the
+bottom of a game's admin page) removes the game, its versions, artwork and
+play history from Ferric, and can optionally delete its folder from disk.
+Deleted folders that stay on disk, and deleted versions, are skipped by
+automatic import until you import them by hand again.
 
 ### Automatic import
 

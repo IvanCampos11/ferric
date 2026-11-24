@@ -26,6 +26,7 @@ pub fn routes() -> Vec<Route> {
         remove_image,
         archive_game,
         unarchive_game,
+        delete_game,
         import_version,
         update_version,
         make_current,
@@ -305,6 +306,45 @@ pub async fn unarchive_game(state: &State<AppState>, _admin: AdminUser, id: &str
     flash_success(uri!(game_page(id = id)).to_string(), "Restored.")
 }
 
+#[derive(FromForm)]
+pub struct DeleteGameForm {
+    /// Must equal the game's slug, so a stray click can't delete anything.
+    confirm: String,
+    delete_files: bool,
+}
+
+#[post("/admin/games/<id>/delete", data = "<form>")]
+pub async fn delete_game(
+    state: &State<AppState>,
+    _admin: AdminUser,
+    id: &str,
+    form: Form<DeleteGameForm>,
+) -> FormResult {
+    let game = library::get_game(&state.pool, id).await?;
+    let back = uri!(game_page(id = id)).to_string();
+    if form.confirm.trim() != game.slug {
+        return flash_error(
+            back,
+            Error::bad_request(format!(
+                "Type \"{}\" to confirm deleting this game.",
+                game.slug
+            )),
+        );
+    }
+    if let Err(error) =
+        library::delete_game(&state.pool, &state.config, id, form.delete_files).await
+    {
+        // The game may already be gone (files failed to delete): go home.
+        return flash_error("/admin", error);
+    }
+    let files = if form.delete_files {
+        "Its folder was deleted from the library."
+    } else {
+        "Its folder was left on disk and won't be re-imported automatically."
+    };
+    flash_success("/admin", format!("Deleted \"{}\". {files}", game.title))
+}
+
 // ------------------------------------------------------------- versions
 
 #[derive(FromForm)]
@@ -410,7 +450,8 @@ pub async fn delete_version(state: &State<AppState>, _admin: AdminUser, id: &str
     flash_success(
         uri!(game_page(id = &version.game_id)).to_string(),
         format!(
-            "Removed \"{}\" from Ferric (files on disk are untouched).",
+            "Removed \"{}\" from Ferric. Its files are untouched, and auto-import \
+             will skip the folder until you import it by hand.",
             version.name
         ),
     )

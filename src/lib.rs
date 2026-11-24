@@ -72,6 +72,7 @@ pub async fn build_rocket(config: Config, pool: SqlitePool) -> Result<Rocket<Bui
         config: Arc::clone(&config),
         limits: Arc::new(RateLimits::default()),
         manifests,
+        manifest_cache: Default::default(),
         metadata,
         last_scan: Arc::new(RwLock::new(None)),
         scan_lock: Arc::new(tokio::sync::Mutex::new(())),

@@ -9,6 +9,7 @@ use rocket::serde::json::Json;
 use rocket::{get, post, routes, Route, State};
 use serde::{Deserialize, Serialize};
 use std::pin::Pin;
+use std::sync::Arc;
 use std::task::{Context, Poll};
 use time::OffsetDateTime;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncSeek, AsyncSeekExt, ReadBuf};
@@ -33,6 +34,7 @@ pub fn routes() -> Vec<Route> {
         version_manifest,
         version_delta,
         chunk,
+        pack,
         playtime,
     ]
 }
@@ -287,20 +289,23 @@ pub async fn game_detail(
 }
 
 /// A ready version of a visible game, with its manifest.
-async fn downloadable(state: &AppState, version_id: &str) -> Result<(Game, Version, Manifest)> {
+async fn downloadable(
+    state: &AppState,
+    version_id: &str,
+) -> Result<(Game, Version, Arc<Manifest>)> {
     let version = library::get_version(&state.pool, version_id).await?;
     if !version.is_ready() {
         return Err(Error::NotFound);
     }
     let game = visible_game(state, &version.game_id).await?;
-    let manifest = library::load_manifest(&state.pool, version_id).await?;
+    let manifest = library::load_manifest(&state.pool, &state.manifest_cache, version_id).await?;
     Ok((game, version, manifest))
 }
 
 #[derive(Serialize)]
 pub struct ManifestResponse {
     version: VersionDto,
-    manifest: Manifest,
+    manifest: Arc<Manifest>,
 }
 
 #[get("/versions/<id>/manifest")]
@@ -339,13 +344,16 @@ pub async fn version_delta(
             "both versions must belong to the same game",
         ));
     }
-    let from_manifest = library::load_manifest(&state.pool, from).await?;
+    let from_manifest = library::load_manifest(&state.pool, &state.manifest_cache, from).await?;
     Ok(Json(DeltaResponse {
         from: from_version.id,
         to: to_version.id,
         delta: library::manifest::delta(&from_manifest, &to_manifest),
     }))
 }
+
+/// How much of a chunk is read from disk and handed to hyper at once.
+const CHUNK_STREAM_BUFFER: usize = 1024 * 1024;
 
 /// One chunk of one file, streamed from disk with an exact Content-Length.
 pub struct ChunkBody {
@@ -362,6 +370,10 @@ impl<'r> Responder<'r, 'static> for ChunkBody {
             .raw_header("X-Ferric-Chunk-Length", length.to_string())
             .raw_header("Cache-Control", "private, no-store")
             .sized_body(usize::try_from(length).ok(), self.reader)
+            // Rocket streams bodies 4 KiB at a time by default, and each read
+            // of a tokio File is a hop to the blocking pool: that capped a
+            // single download at ~130 MiB/s even on loopback.
+            .max_chunk_size(CHUNK_STREAM_BUFFER)
             .ok()
     }
 }
@@ -461,6 +473,78 @@ pub async fn chunk(
         reader: ChunkReader::new(file, length),
         sha256: entry.chunks[chunk_index].clone(),
     })
+}
+
+/// Several small files, concatenated. Packs are capped at
+/// `Layout::pack_size` (16 MiB), so they're simply read into memory.
+pub struct PackBody {
+    bytes: Vec<u8>,
+    sha256: String,
+}
+
+impl<'r> Responder<'r, 'static> for PackBody {
+    fn respond_to(self, _: &'r Request<'_>) -> response::Result<'static> {
+        let length = self.bytes.len();
+        Response::build()
+            .header(ContentType::Binary)
+            .raw_header("X-Ferric-Pack-Sha256", self.sha256)
+            .raw_header("Cache-Control", "private, no-store")
+            .sized_body(length, std::io::Cursor::new(self.bytes))
+            .max_chunk_size(CHUNK_STREAM_BUFFER)
+            .ok()
+    }
+}
+
+#[get("/versions/<id>/packs/<pack_index>")]
+pub async fn pack(
+    state: &State<AppState>,
+    _auth: ClientAuth,
+    id: &str,
+    pack_index: usize,
+) -> Result<PackBody> {
+    let (game, version, manifest) = downloadable(state, id).await?;
+    let pack = manifest.packs.get(pack_index).ok_or(Error::NotFound)?;
+    let root = library::version_dir(&state.config, &game, &version.name)?;
+
+    let mut members = Vec::with_capacity(pack.files.len());
+    for &index in &pack.files {
+        let entry = manifest
+            .files
+            .get(index)
+            .ok_or_else(|| Error::Internal("pack lists a missing file".into()))?;
+        let path = library::manifest::resolve(&root, &entry.path)
+            .ok_or_else(|| Error::Internal("manifest contains an unsafe path".into()))?;
+        members.push((path, entry.size));
+    }
+    let size = pack.size;
+    let bytes = tokio::task::spawn_blocking(move || read_pack(&members, size))
+        .await
+        .map_err(|error| Error::Internal(error.to_string()))??;
+    Ok(PackBody {
+        bytes,
+        sha256: pack.sha256.clone(),
+    })
+}
+
+/// Concatenate a pack's files, refusing symlinks and files whose size
+/// changed since the manifest was built.
+fn read_pack(members: &[(std::path::PathBuf, u64)], size: u64) -> Result<Vec<u8>> {
+    use std::io::Read;
+    let mut bytes = Vec::with_capacity(usize::try_from(size).unwrap_or(0));
+    for (path, expected) in members {
+        let metadata = std::fs::symlink_metadata(path).map_err(|_| stale())?;
+        if !metadata.is_file() || metadata.len() != *expected {
+            return Err(stale());
+        }
+        let start = bytes.len();
+        std::fs::File::open(path)?
+            .take(*expected)
+            .read_to_end(&mut bytes)?;
+        if (bytes.len() - start) as u64 != *expected {
+            return Err(stale());
+        }
+    }
+    Ok(bytes)
 }
 
 fn stale() -> Error {

@@ -155,4 +155,20 @@
   </form>
   {% endif %}
 </section>
+
+<section class="card">
+  <details>
+    <summary><strong>Delete game</strong></summary>
+    <p>Removes {{ game.title }}, all of its versions, artwork and everyone's play history from Ferric.
+      Players who installed it keep their local files. To only hide it, archive it instead.</p>
+    <form method="post" action="/admin/games/{{ game.id }}/delete" class="stack">
+      <label class="check"><input type="checkbox" name="delete_files" value="true">
+        Also delete the folder <code>{{ game.folder }}</code> from the library on disk</label>
+      <p class="muted small">If you keep the folder, it stays listed on the dashboard but isn't re-imported automatically.</p>
+      <label>Type <strong>{{ game.slug }}</strong> to confirm
+        <input name="confirm" required autocomplete="off" spellcheck="false"></label>
+      <button type="submit" class="danger">Delete game</button>
+    </form>
+  </details>
+</section>
 {% endblock content %}

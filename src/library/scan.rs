@@ -20,6 +20,8 @@ pub struct LibraryScan {
     /// Set when the library folder can't be read.
     pub error: Option<String>,
     pub unimported: Vec<String>,
+    /// Unimported folders that were deleted from Ferric (auto-import skips them).
+    pub ignored: Vec<String>,
 }
 
 /// True only for a real directory (symlinks are not followed, so nothing
@@ -80,11 +82,18 @@ pub async fn scan_libraries(pool: &SqlitePool, config: &Config) -> Result<Vec<Li
             Err(error) => (Vec::new(), Some(error.to_string())),
         };
 
+        let ignored_set = super::ignored_folders(pool, &library.id).await?;
+        let ignored = unimported
+            .iter()
+            .filter(|folder| ignored_set.contains(&((*folder).clone(), String::new())))
+            .cloned()
+            .collect();
         scans.push(LibraryScan {
             id: library.id.clone(),
             path: library.path.display().to_string(),
             error,
             unimported,
+            ignored,
         });
     }
     Ok(scans)
@@ -179,6 +188,19 @@ pub async fn run(state: &AppState) -> Result<ScanReport> {
         errors: Vec::new(),
     };
 
+    let mut ignored = std::collections::HashMap::new();
+    for library in &config.libraries {
+        ignored.insert(
+            library.id.clone(),
+            super::ignored_folders(pool, &library.id).await?,
+        );
+    }
+    let is_ignored = |library_id: &str, folder: &str, version: &str| {
+        ignored
+            .get(library_id)
+            .is_some_and(|set| set.contains(&(folder.to_string(), version.to_string())))
+    };
+
     // New game folders.
     for library in &config.libraries {
         let imported: HashSet<String> =
@@ -195,7 +217,10 @@ pub async fn run(state: &AppState) -> Result<ScanReport> {
                 continue;
             }
         };
-        for folder in folders.into_iter().filter(|f| !imported.contains(f)) {
+        for folder in folders
+            .into_iter()
+            .filter(|f| !imported.contains(f) && !is_ignored(&library.id, f, ""))
+        {
             let dir = library.path.join(&folder);
             let has_game_spec = match spec::read_game_spec(&dir).await {
                 Ok(game_spec) => game_spec.is_some(),
@@ -236,6 +261,9 @@ pub async fn run(state: &AppState) -> Result<ScanReport> {
             }
         };
         for name in folders {
+            if is_ignored(&game.library_id, &game.folder, &name) {
+                continue; // deleted by an admin; only a manual import brings it back
+            }
             let dir = super::version_dir(config, &game, &name)?;
             let version_spec = match spec::read_version_spec(&dir).await {
                 Ok(Some(version_spec)) => version_spec,

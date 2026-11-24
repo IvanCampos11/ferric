@@ -48,7 +48,7 @@ async fn scan_imports_described_folders_only() {
     assert_eq!(app.wait_for_manifest(&version.id).await, "ready");
 
     // The description file isn't shipped to clients.
-    let manifest = ferric::library::load_manifest(&app.pool, &version.id)
+    let manifest = ferric::library::load_manifest(&app.pool, &Default::default(), &version.id)
         .await
         .unwrap();
     let paths: Vec<&str> = manifest.files.iter().map(|f| f.path.as_str()).collect();

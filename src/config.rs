@@ -38,10 +38,11 @@ pub struct Config {
     /// Game library folders. Layout: `<path>/<game folder>/<version folder>/...`
     #[serde(rename = "library")]
     pub libraries: Vec<LibraryConfig>,
-    /// Manifest chunk size in bytes. Not settable from the file: changing it
-    /// would invalidate every client's partial downloads. Tests shrink it.
+    /// How manifests split files into chunks and packs. Not settable from the
+    /// file: changing it would invalidate every client's partial downloads.
+    /// Tests shrink it.
     #[serde(skip)]
-    pub manifest_chunk_size: u64,
+    pub manifest_layout: crate::library::manifest::Layout,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -105,7 +106,7 @@ impl Default for Config {
             scan: ScanConfig::default(),
             metadata: MetadataConfig::default(),
             libraries: Vec::new(),
-            manifest_chunk_size: crate::library::manifest::DEFAULT_CHUNK_SIZE,
+            manifest_layout: crate::library::manifest::Layout::default(),
         }
     }
 }

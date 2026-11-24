@@ -10,8 +10,9 @@ pub mod scan;
 pub mod spec;
 pub mod worker;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
 
 use rocket::FromFormField;
 use serde::{Deserialize, Serialize};
@@ -321,7 +322,10 @@ pub async fn import_game(
         .await;
 
         match result {
-            Ok(game) => return Ok(game),
+            Ok(game) => {
+                unignore_folder(pool, library_id, folder, "").await?;
+                return Ok(game);
+            }
             Err(error) if is_unique_violation(&error) => {
                 if error.to_string().contains("games.folder") {
                     return Err(Error::Conflict("that folder is already imported".into()));
@@ -563,7 +567,11 @@ pub async fn import_version(
         Err(error) if is_unique_violation(&error) => {
             Err(Error::Conflict("that version is already imported".into()))
         }
-        other => Ok(other?),
+        Err(error) => Err(error.into()),
+        Ok(version) => {
+            unignore_folder(pool, &game.library_id, &game.folder, input.name).await?;
+            Ok(version)
+        }
     }
 }
 
@@ -614,13 +622,116 @@ pub async fn update_version(
     Ok(())
 }
 
+/// Remove a game, its versions and its play history from Ferric. With
+/// `delete_files`, its folder is deleted from the library too; otherwise the
+/// folder stays and auto-import skips it until someone imports it by hand.
+pub async fn delete_game(
+    pool: &SqlitePool,
+    config: &Config,
+    id: &str,
+    delete_files: bool,
+) -> Result<()> {
+    let game = get_game(pool, id).await?;
+    let dir = game_dir(config, &game);
+
+    let mut tx = pool.begin().await?;
+    sqlx::query("DELETE FROM games WHERE id = ?")
+        .bind(id)
+        .execute(&mut *tx)
+        .await?;
+    // Version-level entries are moot once the whole folder is ignored.
+    sqlx::query("DELETE FROM ignored_folders WHERE library_id = ? AND folder = ?")
+        .bind(&game.library_id)
+        .bind(&game.folder)
+        .execute(&mut *tx)
+        .await?;
+    // Ignored even when deleting files, until that has fully succeeded.
+    ignore_folder(&mut tx, &game.library_id, &game.folder, "").await?;
+    tx.commit().await?;
+
+    for image in [&game.cover_image, &game.banner_image]
+        .into_iter()
+        .flatten()
+    {
+        crate::assets::remove_if_unused(pool, config, image).await?;
+    }
+
+    if delete_files {
+        let dir = dir?;
+        if scan::is_real_dir(&dir).await {
+            tokio::fs::remove_dir_all(&dir).await.map_err(|error| {
+                Error::Conflict(format!(
+                    "the game was removed from Ferric, but its folder could not be \
+                     deleted ({error}). It won't be re-imported automatically."
+                ))
+            })?;
+        }
+        unignore_folder(pool, &game.library_id, &game.folder, "").await?;
+    }
+    Ok(())
+}
+
+/// Folders deleted from Ferric but kept on disk, for one library:
+/// `(game folder, version folder)`, where the version is "" for a whole game.
+pub async fn ignored_folders(
+    pool: &SqlitePool,
+    library_id: &str,
+) -> Result<HashSet<(String, String)>> {
+    Ok(
+        sqlx::query_as("SELECT folder, version FROM ignored_folders WHERE library_id = ?")
+            .bind(library_id)
+            .fetch_all(pool)
+            .await?
+            .into_iter()
+            .collect(),
+    )
+}
+
+async fn ignore_folder(
+    conn: &mut SqliteConnection,
+    library_id: &str,
+    folder: &str,
+    version: &str,
+) -> Result<()> {
+    sqlx::query(
+        "INSERT OR IGNORE INTO ignored_folders (library_id, folder, version, created_at)
+         VALUES (?, ?, ?, ?)",
+    )
+    .bind(library_id)
+    .bind(folder)
+    .bind(version)
+    .bind(now())
+    .execute(conn)
+    .await?;
+    Ok(())
+}
+
+async fn unignore_folder(
+    pool: &SqlitePool,
+    library_id: &str,
+    folder: &str,
+    version: &str,
+) -> Result<()> {
+    sqlx::query("DELETE FROM ignored_folders WHERE library_id = ? AND folder = ? AND version = ?")
+        .bind(library_id)
+        .bind(folder)
+        .bind(version)
+        .execute(pool)
+        .await?;
+    Ok(())
+}
+
+/// Remove a version from Ferric. Its folder stays on disk and is skipped by
+/// auto-import until someone imports it by hand.
 pub async fn delete_version(pool: &SqlitePool, id: &str) -> Result<()> {
     let version = get_version(pool, id).await?;
+    let game = get_game(pool, &version.game_id).await?;
     let mut tx = pool.begin().await?;
     sqlx::query("DELETE FROM game_versions WHERE id = ?")
         .bind(id)
         .execute(&mut *tx)
         .await?;
+    ignore_folder(&mut tx, &game.library_id, &game.folder, &version.name).await?;
     ensure_current(
         &mut tx,
         &version.game_id,
@@ -713,11 +824,18 @@ pub async fn store_manifest(
     let mut tx = pool.begin().await?;
     sqlx::query(
         "UPDATE game_versions SET manifest_status = 'ready', manifest_error = NULL,
-             manifest_json = ?, total_size = ? WHERE id = ?",
+             total_size = ? WHERE id = ?",
     )
-    .bind(json)
     .bind(i64::try_from(manifest.total_size).unwrap_or(i64::MAX))
     .bind(id)
+    .execute(&mut *tx)
+    .await?;
+    sqlx::query(
+        "INSERT OR REPLACE INTO version_manifests (version_id, build, json) VALUES (?, ?, ?)",
+    )
+    .bind(id)
+    .bind(uuid::Uuid::new_v4().simple().to_string())
+    .bind(json)
     .execute(&mut *tx)
     .await?;
     if version.promote_when_ready {
@@ -736,14 +854,20 @@ pub async fn store_manifest(
 }
 
 pub async fn store_manifest_failure(pool: &SqlitePool, id: &str, message: &str) -> Result<()> {
+    let mut tx = pool.begin().await?;
     sqlx::query(
         "UPDATE game_versions SET manifest_status = 'failed', manifest_error = ?,
-             manifest_json = NULL, total_size = NULL WHERE id = ?",
+             total_size = NULL WHERE id = ?",
     )
     .bind(message)
     .bind(id)
-    .execute(pool)
+    .execute(&mut *tx)
     .await?;
+    sqlx::query("DELETE FROM version_manifests WHERE version_id = ?")
+        .bind(id)
+        .execute(&mut *tx)
+        .await?;
+    tx.commit().await?;
     Ok(())
 }
 
@@ -755,18 +879,69 @@ pub async fn pending_version_ids(pool: &SqlitePool) -> Result<Vec<String>> {
     )
 }
 
+/// Recently used parsed manifests. A version with tens of thousands of files
+/// has a manifest of ~10 MB that takes ~60 ms to load and parse, and clients
+/// make one request per chunk or pack, so re-parsing each time dominated.
+/// Entries are keyed by `version_manifests.build`, which changes on every
+/// re-index.
+#[derive(Clone, Default)]
+pub struct ManifestCache(Arc<Mutex<VecDeque<CachedManifest>>>);
+
+/// `(build id, parsed manifest)`, most recently used first.
+type CachedManifest = (String, Arc<manifest::Manifest>);
+
+const MANIFEST_CACHE_ENTRIES: usize = 4;
+
+impl ManifestCache {
+    fn get(&self, build: &str) -> Option<Arc<manifest::Manifest>> {
+        let mut entries = self.0.lock().unwrap_or_else(|poison| poison.into_inner());
+        let position = entries.iter().position(|(key, _)| key == build)?;
+        let entry = entries.remove(position)?;
+        let manifest = entry.1.clone();
+        entries.push_front(entry);
+        Some(manifest)
+    }
+
+    fn put(&self, build: String, manifest: Arc<manifest::Manifest>) {
+        let mut entries = self.0.lock().unwrap_or_else(|poison| poison.into_inner());
+        entries.retain(|(key, _)| *key != build);
+        entries.push_front((build, manifest));
+        entries.truncate(MANIFEST_CACHE_ENTRIES);
+    }
+}
+
 /// Parsed manifest of a ready version.
-pub async fn load_manifest(pool: &SqlitePool, version_id: &str) -> Result<manifest::Manifest> {
-    let json: Option<String> = sqlx::query_scalar(
-        "SELECT manifest_json FROM game_versions WHERE id = ? AND manifest_status = 'ready'",
-    )
-    .bind(version_id)
-    .fetch_optional(pool)
-    .await?
-    .flatten();
-    let json = json.ok_or(Error::NotFound)?;
-    serde_json::from_str(&json)
-        .map_err(|error| Error::Internal(format!("stored manifest is corrupt: {error}")))
+pub async fn load_manifest(
+    pool: &SqlitePool,
+    cache: &ManifestCache,
+    version_id: &str,
+) -> Result<Arc<manifest::Manifest>> {
+    const READY: &str = "FROM version_manifests m JOIN game_versions v ON v.id = m.version_id
+         WHERE m.version_id = ? AND v.manifest_status = 'ready'";
+    let build: String = sqlx::query_scalar(&format!("SELECT m.build {READY}"))
+        .bind(version_id)
+        .fetch_optional(pool)
+        .await?
+        .ok_or(Error::NotFound)?;
+    if let Some(manifest) = cache.get(&build) {
+        return Ok(manifest);
+    }
+
+    // Read the build id again with the JSON, so the pair is consistent even
+    // if the version was re-indexed in between.
+    let (build, json): (String, String) =
+        sqlx::query_as(&format!("SELECT m.build, m.json {READY}"))
+            .bind(version_id)
+            .fetch_optional(pool)
+            .await?
+            .ok_or(Error::NotFound)?;
+    let manifest = tokio::task::spawn_blocking(move || serde_json::from_str(&json))
+        .await
+        .map_err(|error| Error::Internal(error.to_string()))?
+        .map(Arc::new)
+        .map_err(|error| Error::Internal(format!("stored manifest is corrupt: {error}")))?;
+    cache.put(build, Arc::clone(&manifest));
+    Ok(manifest)
 }
 
 // ------------------------------------------------------------ playtime

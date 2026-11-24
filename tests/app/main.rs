@@ -3,7 +3,9 @@
 
 mod artwork;
 mod auth;
+mod delete;
 mod library;
+mod packs;
 mod pairing;
 mod scan;
 mod updates;
@@ -13,6 +15,7 @@ use std::time::Duration;
 
 use ferric::auth::{create_user, NewUser, User};
 use ferric::config::{Config, LibraryConfig, MetadataConfig, ScanConfig, ServerConfig};
+use ferric::library::manifest::Layout;
 use rocket::http::{ContentType, Header, Status};
 use rocket::local::asynchronous::{Client, LocalResponse};
 use serde_json::{json, Value};
@@ -30,7 +33,18 @@ pub struct TestApp {
 }
 
 impl TestApp {
+    /// Tiny chunks (4 bytes) and no packing, so small test files exercise
+    /// multi-chunk downloads.
     pub async fn new() -> Self {
+        Self::with_layout(Layout {
+            chunk_size: 4,
+            pack_threshold: 0,
+            pack_size: 0,
+        })
+        .await
+    }
+
+    pub async fn with_layout(manifest_layout: Layout) -> Self {
         let data = tempfile::tempdir().unwrap();
         let library = tempfile::tempdir().unwrap();
         let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
@@ -52,7 +66,7 @@ impl TestApp {
                 auto_import: false,
             },
             metadata: MetadataConfig { enabled: false },
-            manifest_chunk_size: 4,
+            manifest_layout,
             ..defaults
         };
 

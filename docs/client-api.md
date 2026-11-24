@@ -72,6 +72,7 @@ was disabled). Drop it and pair again.
 | GET  | `/versions/{version_id}/manifest` | File list and chunk hashes |
 | GET  | `/versions/{version_id}/delta?from={old_version_id}` | Chunks to fetch when updating |
 | GET  | `/versions/{version_id}/files/{file}/chunks/{chunk}` | Raw bytes of one chunk |
+| GET  | `/versions/{version_id}/packs/{pack}` | Several small files, concatenated |
 | POST | `/playtime` | Report a finished play session (`204`) |
 
 ### Library / game objects
@@ -152,7 +153,7 @@ doesn't contain `..`.
 {
   "version": { "...": "same shape as above" },
   "manifest": {
-    "format": 1,
+    "format": 2,
     "chunk_size": 67108864,
     "total_size": 1234567,
     "files": [
@@ -161,11 +162,35 @@ doesn't contain `..`.
         "size": 1200000,
         "executable": true,
         "chunks": ["<sha256 hex>", "..."]
+      },
+      {
+        "path": "data/ui/icon.png",
+        "size": 5120,
+        "executable": false,
+        "chunks": [],
+        "pack": { "index": 0, "offset": 81920, "sha256": "<sha256 of the file>" }
       }
+    ],
+    "packs": [
+      { "size": 7340032, "sha256": "<sha256 of the pack>", "files": [1, 2, 3] }
     ]
   }
 }
 ```
+
+Check `format` first and refuse to install from a format you don't know.
+Format 1 manifests (indexed by older servers) have no `packs` and no `pack`
+fields; everything else is the same.
+
+Every non-empty file is delivered one of two ways:
+
+* **Chunked** (large files): `chunks` lists one hash per chunk, and `pack`
+  is absent.
+* **Packed** (files under 1 MiB): `chunks` is empty and `pack` says which
+  pack holds the file, at which byte offset, and the file's own hash.
+
+A version with tens of thousands of small files therefore needs a few
+hundred pack downloads instead of one request per file.
 
 * `path` is always `/`-separated and relative. Still validate it
   client-side. Reject absolute paths and `..` components.
@@ -173,6 +198,8 @@ doesn't contain `..`.
   `[i * chunk_size, min((i + 1) * chunk_size, size))`. Empty files have no
   chunks: just create them.
 * `executable` mirrors the Unix execute bit on the server.
+* A pack's `files` are indexes into `files`, in byte order: the pack is
+  those files' contents concatenated, with nothing in between.
 
 ### Chunks
 
@@ -184,15 +211,24 @@ Response headers:
 * `X-Ferric-Chunk-Sha256`: expected hash (same as in the manifest)
 * `X-Ferric-Chunk-Length`: same as `Content-Length`
 
-Verify each chunk's SHA-256 before writing it. Because every chunk is
-independently addressed and hashed, a client can:
+Verify each chunk's SHA-256 before writing it.
 
-* download chunks in parallel,
-* resume an interrupted install by skipping chunks already on disk, and
+### Packs
+
+`GET /versions/{version_id}/packs/{pack_index}` returns the pack's bytes with
+`Content-Length` and `X-Ferric-Pack-Sha256`. Verify the pack hash, then for
+each index in the pack's `files`, write `size` bytes starting at that file's
+`pack.offset` to its path. Packs are at most 16 MiB.
+
+Because every chunk and pack is independently addressed and hashed, a
+client can:
+
+* download chunks and packs in parallel (4–8 at a time works well),
+* resume an interrupted install by skipping chunks and files already on disk, and
 * "verify / repair" an install by re-hashing local files against the manifest.
 
-A `409 conflict` means the files on the server changed since the manifest was
-built. Wait for the admin to re-index the version, then fetch the manifest
+A `409 conflict` (from a chunk or a pack) means the files on the server
+changed since the manifest was built. Wait for the admin to re-index the version, then fetch the manifest
 again. The server only detects size changes cheaply. If a file was edited in
 place and kept its size, the client sees a hash mismatch instead. Treat a
 hash mismatch the same way: retry once, then re-fetch the manifest.
@@ -214,6 +250,7 @@ GET /versions/{new_version_id}/delta?from={installed_version_id}
     { "index": 9, "path": "data/new.pak", "chunks": [0, 1, 2] },
     { "index": 10, "path": "empty.cfg", "chunks": [] }
   ],
+  "packs": [4, 17],
   "removed": ["data/old.pak"]
 }
 ```
@@ -222,12 +259,14 @@ To apply it:
 
 1. Fetch the new version's manifest. It holds the sizes and executable bits.
 2. For each entry in `files`, download only the listed chunks (`index` is the
-   position in the new manifest) and write them at `chunk * chunk_size`. Files
-   not listed are unchanged.
-3. Truncate or extend every file to its `size` from the new manifest, and
+   position in the new manifest) and write them at `chunk * chunk_size`.
+3. Download each pack in `packs` and write out every file it contains (some
+   may be unchanged; rewriting them is harmless). Files in neither list are
+   unchanged.
+4. Truncate or extend every file to its `size` from the new manifest, and
    create empty files.
-4. Delete the paths in `removed`.
-5. Optionally verify (below), then record the new version ID as installed.
+5. Delete the paths in `removed`.
+6. Optionally verify (below), then record the new version ID as installed.
 
 Write updates into a staging copy, or keep a journal, so an interrupted update
 can be resumed. If `from` no longer exists on the server (404), fall back to
@@ -235,8 +274,9 @@ verifying against the new manifest.
 
 ### Verify / repair
 
-Re-hash every local file in `chunk_size` pieces and compare against the
-manifest. Re-download any chunk that differs or is missing, delete files that
+Re-hash every chunked file in `chunk_size` pieces and every packed file whole,
+and compare against the manifest. Re-download any chunk that differs or is
+missing, and any pack holding a packed file that differs or is missing, delete files that
 aren't in the manifest, and fix sizes and executable bits. The same routine
 works for first installs, resumes, repairs, and updates where `from` is unknown.
 

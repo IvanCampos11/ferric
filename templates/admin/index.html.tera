@@ -44,7 +44,7 @@
         <tbody>
         {% for folder in library.unimported %}
           <tr>
-            <td>{{ folder }}</td>
+            <td>{{ folder }}{% if folder in library.ignored %} <span class="tag" title="Deleted from Ferric earlier. Auto-import skips it.">deleted</span>{% endif %}</td>
             <td>
               <form method="post" action="/admin/games/import" class="row">
                 <input type="hidden" name="library_id" value="{{ library.id }}">
