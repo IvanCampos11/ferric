@@ -1,0 +1,8 @@
+{% extends "base" %}
+{% block content %}
+<section class="narrow">
+  <h1>{{ status }} · {{ title }}</h1>
+  <p>{{ message }}</p>
+  <p><a href="/">Back to the library</a></p>
+</section>
+{% endblock content %}

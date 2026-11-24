@@ -1,0 +1,41 @@
+{% extends "base" %}
+{% block content %}
+<h1>Account</h1>
+<p>Signed in as <strong>{{ user.username }}</strong>{% if user.is_admin %} (admin){% endif %}.</p>
+
+<section class="card">
+  <h2>Paired devices</h2>
+  {% if clients | length == 0 %}
+    <p class="muted">No devices yet. Start the desktop client and <a href="/device">enter its pairing code</a>.</p>
+  {% else %}
+  <div class="table-wrap"><table>
+    <thead><tr><th>Name</th><th>Platform</th><th>Paired</th><th>Last seen</th><th></th></tr></thead>
+    <tbody>
+    {% for client in clients %}
+      <tr>
+        <td>{{ client.name }}</td>
+        <td>{{ client.platform }}</td>
+        <td>{{ client.created_at | datetime }}</td>
+        <td>{% if client.last_seen_at %}{{ client.last_seen_at | datetime }}{% else %}never{% endif %}</td>
+        <td>
+          <form method="post" action="/account/clients/{{ client.id }}/revoke" class="inline">
+            <button type="submit" class="danger small">Revoke</button>
+          </form>
+        </td>
+      </tr>
+    {% endfor %}
+    </tbody>
+  </table></div>
+  {% endif %}
+</section>
+
+<section class="card narrow-left">
+  <h2>Change password</h2>
+  <form method="post" action="/account/password" class="stack">
+    <label>Current password <input name="current_password" type="password" autocomplete="current-password" required></label>
+    <label>New password <input name="new_password" type="password" autocomplete="new-password" required minlength="8"></label>
+    <label>Confirm new password <input name="new_password_confirm" type="password" autocomplete="new-password" required minlength="8"></label>
+    <button type="submit">Change password</button>
+  </form>
+</section>
+{% endblock content %}

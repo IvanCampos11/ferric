@@ -1,0 +1,106 @@
+{% extends "base" %}
+{% block content %}
+<h1>Admin</h1>
+
+<section class="card">
+  <h2>Libraries</h2>
+  {% if libraries | length == 0 %}
+    <p class="muted">No libraries configured. Add a <code>[[library]]</code> section to <code>ferric.toml</code> and restart.</p>
+  {% endif %}
+  {% for library in libraries %}
+    <h3>{{ library.id }} <span class="muted">{{ library.path }}</span></h3>
+    {% if library.error %}
+      <p class="flash flash-error">Can't read this folder: {{ library.error }}</p>
+    {% elif library.unimported | length == 0 %}
+      <p class="muted">Everything in this library is imported.</p>
+    {% else %}
+      <div class="table-wrap"><table>
+        <thead><tr><th>Folder</th><th>Import as</th></tr></thead>
+        <tbody>
+        {% for folder in library.unimported %}
+          <tr>
+            <td>{{ folder }}</td>
+            <td>
+              <form method="post" action="/admin/games/import" class="row">
+                <input type="hidden" name="library_id" value="{{ library.id }}">
+                <input type="hidden" name="folder" value="{{ folder }}">
+                <input name="title" value="{{ folder }}" aria-label="Title" required maxlength="200">
+                <button type="submit" class="small">Import</button>
+              </form>
+            </td>
+          </tr>
+        {% endfor %}
+        </tbody>
+      </table></div>
+    {% endif %}
+  {% endfor %}
+</section>
+
+<section class="card">
+  <h2>Games</h2>
+  {% if games | length == 0 %}<p class="muted">No games imported yet.</p>{% else %}
+  <div class="table-wrap"><table>
+    <thead><tr><th>Title</th><th>Folder</th><th>Platforms</th><th>Status</th></tr></thead>
+    <tbody>
+    {% for game in games %}
+      <tr>
+        <td><a href="/admin/games/{{ game.id }}">{{ game.title }}</a></td>
+        <td class="muted">{{ game.library_id }}/{{ game.folder }}</td>
+        <td>{% if game.platforms %}{% for p in game.platforms | split(pat=",") %}<span class="tag">{{ p }}</span>{% endfor %}{% else %}<span class="muted">none ready</span>{% endif %}</td>
+        <td>{% if game.archived_at %}<span class="tag">archived</span>{% endif %}</td>
+      </tr>
+    {% endfor %}
+    </tbody>
+  </table></div>
+  {% endif %}
+</section>
+
+<section class="card">
+  <h2>Users</h2>
+  <div class="table-wrap"><table>
+    <thead><tr><th>Username</th><th>Name</th><th>Role</th><th>Joined</th><th></th></tr></thead>
+    <tbody>
+    {% for u in users %}
+      <tr>
+        <td>{{ u.username }}</td>
+        <td>{{ u.display_name }}</td>
+        <td>{% if u.is_admin %}admin{% else %}member{% endif %}{% if u.disabled_at %} <span class="tag">disabled</span>{% endif %}</td>
+        <td>{{ u.created_at | datetime }}</td>
+        <td>
+          {% if u.id != user.id %}
+            {% if u.disabled_at %}
+            <form method="post" action="/admin/users/{{ u.id }}/enable" class="inline"><button type="submit" class="small secondary">Enable</button></form>
+            {% else %}
+            <form method="post" action="/admin/users/{{ u.id }}/disable" class="inline"><button type="submit" class="small danger">Disable</button></form>
+            {% endif %}
+          {% endif %}
+        </td>
+      </tr>
+    {% endfor %}
+    </tbody>
+  </table></div>
+
+  <h3>Invites</h3>
+  <form method="post" action="/admin/invites" class="row">
+    <label class="check"><input type="checkbox" name="is_admin" value="true"> Admin account</label>
+    <button type="submit" class="small">Create invite link</button>
+    <span class="muted">Links expire after {{ invite_ttl_days }} days.</span>
+  </form>
+  {% if invites | length > 0 %}
+  <div class="table-wrap"><table>
+    <thead><tr><th>Created</th><th>Expires</th><th>Role</th><th>Status</th><th></th></tr></thead>
+    <tbody>
+    {% for invite in invites %}
+      <tr>
+        <td>{{ invite.created_at | datetime }}</td>
+        <td>{{ invite.expires_at | datetime }}</td>
+        <td>{% if invite.is_admin %}admin{% else %}member{% endif %}</td>
+        <td>{% if invite.used_at %}used by {{ invite.used_by_username | default(value="deleted user") }}{% else %}open{% endif %}</td>
+        <td>{% if not invite.used_at %}<form method="post" action="/admin/invites/{{ invite.id }}/delete" class="inline"><button type="submit" class="small danger">Delete</button></form>{% endif %}</td>
+      </tr>
+    {% endfor %}
+    </tbody>
+  </table></div>
+  {% endif %}
+</section>
+{% endblock content %}

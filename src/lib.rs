@@ -1,32 +1,119 @@
-use crate::config::AppConfig;
-use crate::integrations::sqlite::db;
-use crate::integrations::sqlite::migrations as sqlite_migrations;
-use std::error::Error;
+//! Ferric: a self-hosted game distribution server.
 
+pub mod admin;
+pub mod auth;
+pub mod clients;
 pub mod config;
-pub mod core;
-pub mod integrations;
+pub mod db;
+pub mod error;
+pub mod library;
+pub mod rate_limit;
+pub mod state;
+pub mod util;
 pub mod web;
 
-pub async fn run() -> Result<(), Box<dyn Error + Send + Sync>> {
-    let config = config::load()?;
+use std::sync::Arc;
+use std::time::Duration;
 
-    let database = init_db(&config).await?;
-    run_migrations(&database).await?;
+use rocket::figment::Figment;
+use rocket::fs::FileServer;
+use rocket::{Build, Rocket};
+use rocket_dyn_templates::Template;
+use sqlx::SqlitePool;
 
-    let app = web::build_app(&config, database);
-    web::launch(app).await?;
+use crate::config::Config;
+use crate::error::{Error, Result};
+use crate::rate_limit::RateLimits;
+use crate::state::AppState;
 
+/// Assemble the Rocket application. Also starts the manifest worker.
+pub async fn build_rocket(config: Config, pool: SqlitePool) -> Result<Rocket<Build>> {
+    for (what, dir) in [
+        ("server.templates_dir", &config.server.templates_dir),
+        ("server.static_dir", &config.server.static_dir),
+    ] {
+        if !dir.is_dir() {
+            return Err(Error::Internal(format!(
+                "{what} {:?} does not exist (run from the repository root or set it in ferric.toml)",
+                dir
+            )));
+        }
+    }
+
+    let config = Arc::new(config);
+    let manifests = library::worker::start(pool.clone(), Arc::clone(&config)).await?;
+
+    // Rocket is configured from ferric.toml only (no Rocket.toml / ROCKET_* env).
+    let mut figment = Figment::from(rocket::Config::default())
+        .merge(("address", config.server.host.clone()))
+        .merge(("port", config.server.port))
+        .merge(("template_dir", config.server.templates_dir.clone()))
+        .merge(("ident", "Ferric"))
+        .merge(("cli_colors", false));
+    figment = match &config.server.ip_header {
+        Some(header) => figment.merge(("ip_header", header.clone())),
+        None => figment.merge(("ip_header", false)),
+    };
+
+    let state = AppState {
+        pool,
+        config: Arc::clone(&config),
+        limits: RateLimits::default(),
+        manifests,
+    };
+
+    Ok(rocket::custom(figment)
+        .manage(state)
+        .attach(Template::custom(web::customize_templates))
+        .attach(web::SecurityHeaders)
+        .mount("/", web::routes())
+        .mount("/", auth::routes::routes())
+        .mount("/", library::routes::routes())
+        .mount("/", clients::routes::routes())
+        .mount("/", admin::routes())
+        .mount("/api/v1/client", clients::api::routes())
+        .mount("/static", FileServer::from(&config.server.static_dir))
+        .register("/", web::catchers()))
+}
+
+/// Run the server until shutdown.
+pub async fn serve(config: Config) -> Result<()> {
+    let pool = db::connect(&config.database_path()).await?;
+    bootstrap(&pool, &config).await?;
+
+    if config.libraries.is_empty() {
+        tracing::warn!("no [[library]] folders configured; nothing can be imported yet");
+    }
+
+    let prune_pool = pool.clone();
+    tokio::spawn(async move {
+        let mut interval = tokio::time::interval(Duration::from_secs(3600));
+        loop {
+            interval.tick().await;
+            if let Err(error) = auth::prune_expired(&prune_pool).await {
+                tracing::warn!(%error, "pruning expired sessions failed");
+            }
+        }
+    });
+
+    let rocket = build_rocket(config, pool).await?;
+    rocket
+        .launch()
+        .await
+        .map_err(|error| Error::Internal(format!("server failed: {error}")))?;
     Ok(())
 }
 
-async fn init_db(config: &AppConfig) -> Result<sqlx::SqlitePool, Box<dyn Error + Send + Sync>> {
-    db::init(&config.database.url).await
-}
-
-async fn run_migrations(database: &sqlx::SqlitePool) -> Result<(), Box<dyn Error + Send + Sync>> {
-    sqlite_migrations::run(database)
-        .await
-        .map_err(|error| std::io::Error::other(format!("database migrations failed: {error}")))?;
+/// On a fresh install, print a one-time admin invite so the first account
+/// can be created from the browser.
+async fn bootstrap(pool: &SqlitePool, config: &Config) -> Result<()> {
+    if auth::user_count(pool).await? > 0 {
+        return Ok(());
+    }
+    let token = auth::create_invite(pool, None, true, 1).await?;
+    tracing::warn!(
+        "no users exist yet. Create the admin account here (valid 24h): {}",
+        auth::invite_url(&config.server.public_url, &token)
+    );
     Ok(())
 }

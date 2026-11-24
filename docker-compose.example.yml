@@ -1,0 +1,15 @@
+services:
+  ferric:
+    build: .
+    restart: unless-stopped
+    ports:
+      - "8080:8080"
+    environment:
+      FERRIC_CONFIG: /etc/ferric/ferric.toml
+    volumes:
+      - ./ferric.toml:/etc/ferric/ferric.toml:ro
+      - ferric-data:/var/lib/ferric
+      - /path/to/your/games:/games:ro   # [[library]] path = "/games"
+
+volumes:
+  ferric-data:

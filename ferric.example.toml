@@ -1,0 +1,29 @@
+# Copy to ferric.toml (or point FERRIC_CONFIG / --config at it).
+# Every key is optional; the values shown are the defaults.
+
+# Where Ferric keeps its database. Back this folder up (or use `ferric backup`).
+data_dir = "data"
+
+[server]
+host = "127.0.0.1"
+port = 8080
+# The URL people use to reach Ferric. Used in invite links and pairing
+# instructions. If it starts with https://, cookies are marked Secure.
+public_url = "http://localhost:8080"
+# Only set this behind a reverse proxy that sets the header, e.g. "X-Real-IP".
+# ip_header = "X-Real-IP"
+templates_dir = "templates"
+static_dir = "static"
+
+[auth]
+session_ttl_days = 30
+invite_ttl_days = 7
+
+# Game libraries. Layout on disk:
+#   <path>/<Game folder>/<Version folder>/...game files...
+# Ferric only reads these folders; mount them read-only if you can.
+# The id is stored in the database: don't rename it after importing games.
+#
+# [[library]]
+# id = "main"
+# path = "/srv/games"

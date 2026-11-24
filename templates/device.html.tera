@@ -1,0 +1,11 @@
+{% extends "base" %}
+{% block content %}
+<section class="narrow card">
+  <h1>Pair a device</h1>
+  <p>Enter the code shown in the Ferric desktop client.</p>
+  <form method="post" action="/device" class="stack">
+    <label>Code <input name="code" value="{{ code | default(value='') }}" placeholder="ABCD-EFGH" autocomplete="off" autocapitalize="characters" required autofocus class="code"></label>
+    <button type="submit">Continue</button>
+  </form>
+</section>
+{% endblock content %}

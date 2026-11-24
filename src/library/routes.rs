@@ -1,0 +1,66 @@
+//! Player-facing pages: the library grid and a game's detail page.
+
+use rocket::request::FlashMessage;
+use rocket::{get, routes, Route, State};
+use rocket_dyn_templates::{context, Template};
+use serde::Serialize;
+
+use crate::auth::CurrentUser;
+use crate::error::{Error, Result};
+use crate::state::AppState;
+use crate::web::flash_view;
+
+pub fn routes() -> Vec<Route> {
+    routes![library_page, game_page]
+}
+
+#[get("/")]
+pub async fn library_page(
+    state: &State<AppState>,
+    user: CurrentUser,
+    flash: Option<FlashMessage<'_>>,
+) -> Result<Template> {
+    let playtime = super::playtime_by_game(&state.pool, &user.id).await?;
+    let games: Vec<LibraryCard> = super::list_games(&state.pool, false)
+        .await?
+        .into_iter()
+        .map(|item| LibraryCard {
+            playtime: playtime.get(&item.game.id).copied().unwrap_or(0),
+            item,
+        })
+        .collect();
+    Ok(Template::render(
+        "library",
+        context! { title: "Library", user: &user.0, games, flash: flash_view(flash) },
+    ))
+}
+
+#[derive(Serialize)]
+struct LibraryCard {
+    #[serde(flatten)]
+    item: super::GameListItem,
+    /// Seconds this user has played.
+    playtime: i64,
+}
+
+#[get("/games/<slug>")]
+pub async fn game_page(state: &State<AppState>, user: CurrentUser, slug: &str) -> Result<Template> {
+    let game = super::get_game_by_slug(&state.pool, slug).await?;
+    if game.archived_at.is_some() && !user.is_admin {
+        return Err(Error::NotFound);
+    }
+    let versions: Vec<_> = super::list_versions(&state.pool, &game.id)
+        .await?
+        .into_iter()
+        .filter(|version| version.is_ready())
+        .collect();
+    let playtime = super::playtime_by_game(&state.pool, &user.id)
+        .await?
+        .get(&game.id)
+        .copied()
+        .unwrap_or(0);
+    Ok(Template::render(
+        "game",
+        context! { title: &game.title, user: &user.0, game: &game, versions, playtime },
+    ))
+}

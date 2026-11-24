@@ -1,0 +1,14 @@
+{% extends "base" %}
+{% block content %}
+<section class="narrow card">
+  <h1>Create your account</h1>
+  <form method="post" action="/register" class="stack">
+    <input type="hidden" name="token" value="{{ token }}">
+    <label>Username <input name="username" autocomplete="username" required minlength="3" maxlength="32" pattern="[A-Za-z0-9_.\-]+"></label>
+    <label>Display name <span class="muted">(optional)</span> <input name="display_name" maxlength="64"></label>
+    <label>Password <input name="password" type="password" autocomplete="new-password" required minlength="8"></label>
+    <label>Confirm password <input name="password_confirm" type="password" autocomplete="new-password" required minlength="8"></label>
+    <button type="submit">Create account</button>
+  </form>
+</section>
+{% endblock content %}

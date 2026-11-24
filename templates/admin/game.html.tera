@@ -1,0 +1,76 @@
+{% extends "base" %}
+{% block content %}
+<p><a href="/admin">&larr; Admin</a> · <a href="/games/{{ game.slug }}">View as player</a></p>
+<h1>{{ game.title }}{% if game.archived_at %} <span class="tag">archived</span>{% endif %}</h1>
+<p class="muted">Folder: {{ game.library_id }}/{{ game.folder }}</p>
+
+<section class="card">
+  <h2>Details</h2>
+  <form method="post" action="/admin/games/{{ game.id }}" class="stack">
+    <label>Title <input name="title" value="{{ game.title }}" required maxlength="200"></label>
+    <label>Slug <input name="slug" value="{{ game.slug }}" required maxlength="64"></label>
+    <label>Description <textarea name="description" rows="6">{{ game.description | default(value="") }}</textarea></label>
+    <button type="submit">Save</button>
+  </form>
+  <div class="row spaced">
+    {% if game.archived_at %}
+    <form method="post" action="/admin/games/{{ game.id }}/unarchive" class="inline"><button type="submit" class="secondary">Restore game</button></form>
+    {% else %}
+    <form method="post" action="/admin/games/{{ game.id }}/archive" class="inline"><button type="submit" class="danger">Archive game</button></form>
+    {% endif %}
+  </div>
+</section>
+
+<section class="card">
+  <h2>Versions</h2>
+  {% if versions | length == 0 %}<p class="muted">No versions imported yet.</p>{% else %}
+  <div class="table-wrap"><table>
+    <thead><tr><th>Name</th><th>Platform</th><th>Launch</th><th>Status</th><th>Size</th><th></th></tr></thead>
+    <tbody>
+    {% for version in versions %}
+      <tr>
+        <td>{{ version.name }}</td>
+        <td><span class="tag">{{ version.platform }}</span></td>
+        <td><code>{{ version.launch_command }}</code>{% if version.setup_command %}<br><span class="muted">setup:</span> <code>{{ version.setup_command }}</code>{% endif %}</td>
+        <td>
+          {% if version.manifest_status == "ready" %}<span class="tag ok">ready</span>
+          {% elif version.manifest_status == "pending" %}<span class="tag">indexing…</span>
+          {% else %}<span class="tag bad">failed</span><br><span class="muted">{{ version.manifest_error }}</span>{% endif %}
+        </td>
+        <td>{% if version.total_size %}{{ version.total_size | bytes }}{% endif %}</td>
+        <td class="actions">
+          <form method="post" action="/admin/versions/{{ version.id }}/rescan" class="inline"><button type="submit" class="small secondary">Re-index</button></form>
+          <form method="post" action="/admin/versions/{{ version.id }}/delete" class="inline"><button type="submit" class="small danger">Remove</button></form>
+        </td>
+      </tr>
+    {% endfor %}
+    </tbody>
+  </table></div>
+  {% endif %}
+
+  <h3>Import a version</h3>
+  {% if scan_error %}
+    <p class="flash flash-error">Can't read the game folder: {{ scan_error }}</p>
+  {% elif unimported | length == 0 %}
+    <p class="muted">No new version folders. Add one inside <code>{{ game.folder }}/</code> on disk, then reload.</p>
+  {% else %}
+  <form method="post" action="/admin/games/{{ game.id }}/versions" class="stack">
+    <label>Folder
+      <select name="name" required>
+        {% for folder in unimported %}<option value="{{ folder }}">{{ folder }}</option>{% endfor %}
+      </select>
+    </label>
+    <label>Platform
+      <select name="platform" required>
+        {% for p in platforms %}<option value="{{ p }}">{{ p }}</option>{% endfor %}
+      </select>
+    </label>
+    <label>Launch command <span class="muted">(relative to the version folder)</span>
+      <input name="launch_command" placeholder="bin/game.x86_64" required maxlength="1024"></label>
+    <label>Setup command <span class="muted">(optional, run once after install)</span>
+      <input name="setup_command" placeholder="redist/vcredist_x64.exe /quiet" maxlength="1024"></label>
+    <button type="submit">Import version</button>
+  </form>
+  {% endif %}
+</section>
+{% endblock content %}

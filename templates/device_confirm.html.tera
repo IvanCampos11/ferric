@@ -1,0 +1,19 @@
+{% extends "base" %}
+{% block content %}
+<section class="narrow card">
+  <h1>Approve this device?</h1>
+  <p><strong>{{ request.client_name }}</strong> ({{ request.platform }}) wants to access your library as <strong>{{ user.username }}</strong>.</p>
+  <p class="code">{{ display_code }}</p>
+  <p class="muted">Only approve if this code matches the one on your device.</p>
+  <div class="row">
+    <form method="post" action="/device/approve" class="inline">
+      <input type="hidden" name="code" value="{{ request.user_code }}">
+      <button type="submit">Approve</button>
+    </form>
+    <form method="post" action="/device/deny" class="inline">
+      <input type="hidden" name="code" value="{{ request.user_code }}">
+      <button type="submit" class="secondary">Deny</button>
+    </form>
+  </div>
+</section>
+{% endblock content %}

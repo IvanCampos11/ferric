@@ -1,0 +1,23 @@
+{% extends "base" %}
+{% block content %}
+<h1>Library</h1>
+{% if games | length == 0 %}
+  <p class="muted">No games yet.{% if user.is_admin %} Import some from the <a href="/admin">admin page</a>.{% endif %}</p>
+{% else %}
+<ul class="grid">
+  {% for game in games %}
+  <li class="card game-card">
+    <a href="/games/{{ game.slug }}"><h2>{{ game.title }}</h2></a>
+    <p class="tags">
+      {% if game.platforms %}
+        {% for platform in game.platforms | split(pat=",") %}<span class="tag">{{ platform }}</span>{% endfor %}
+      {% else %}
+        <span class="muted">Not available yet</span>
+      {% endif %}
+    </p>
+    {% if game.playtime > 0 %}<p class="muted">Played {{ game.playtime | duration }}</p>{% endif %}
+  </li>
+  {% endfor %}
+</ul>
+{% endif %}
+{% endblock content %}

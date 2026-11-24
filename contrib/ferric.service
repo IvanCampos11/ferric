@@ -1,0 +1,35 @@
+# systemd unit for a bare-metal install.
+#   useradd --system --home-dir /var/lib/ferric ferric
+#   install -m755 target/release/ferric /usr/local/bin/
+#   mkdir -p /opt/ferric && cp -r templates static /opt/ferric/
+#   cp ferric.example.toml /etc/ferric/ferric.toml   # set data_dir = "/var/lib/ferric"
+[Unit]
+Description=Ferric game distribution server
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=ferric
+Group=ferric
+WorkingDirectory=/opt/ferric
+Environment=FERRIC_CONFIG=/etc/ferric/ferric.toml
+ExecStart=/usr/local/bin/ferric serve
+Restart=on-failure
+StateDirectory=ferric
+
+# Hardening: Ferric only needs to write its data dir and read game libraries.
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=read-only
+PrivateTmp=true
+PrivateDevices=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+LockPersonality=true
+ReadWritePaths=/var/lib/ferric
+
+[Install]
+WantedBy=multi-user.target
