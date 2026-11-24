@@ -19,6 +19,17 @@ static_dir = "static"
 session_ttl_days = 30
 invite_ttl_days = 7
 
+[scan]
+# Minutes between automatic library scans (0 = only when you press "Scan now").
+interval_minutes = 15
+# Import folders that contain a ferric.version.toml / ferric.game.toml.
+auto_import = true
+
+[metadata]
+# Fetch descriptions, cover art and save locations from PCGamingWiki and the
+# Steam store (both free, no API key). This sends game titles to those sites.
+enabled = true
+
 # Game libraries. Layout on disk:
 #   <path>/<Game folder>/<Version folder>/...game files...
 # Ferric only reads these folders; mount them read-only if you can.

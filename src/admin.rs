@@ -1,31 +1,42 @@
 //! Admin pages: library import, game/version management, users and invites.
 
 use rocket::form::Form;
+use rocket::fs::TempFile;
 use rocket::request::FlashMessage;
 use rocket::{get, post, routes, uri, FromForm, Route, State};
 use rocket_dyn_templates::{context, Template};
+use tokio::io::AsyncReadExt;
 
+use crate::assets;
 use crate::auth::{self, AdminUser};
-use crate::error::Result;
-use crate::library::{self, scan, NewVersion, Platform};
+use crate::error::{Error, Result};
+use crate::library::{self, scan, Channel, GameDetails, ImageKind, NewVersion, Platform};
 use crate::state::AppState;
 use crate::web::{flash_error, flash_success, flash_view, FormResult};
 
 pub fn routes() -> Vec<Route> {
     routes![
         dashboard,
+        scan_now,
         import_game,
         game_page,
         update_game,
+        fetch_metadata,
+        upload_images,
+        remove_image,
         archive_game,
         unarchive_game,
         import_version,
+        update_version,
+        make_current,
         rescan_version,
         delete_version,
         create_invite,
         delete_invite,
         disable_user,
         enable_user,
+        promote_user,
+        demote_user,
     ]
 }
 
@@ -39,6 +50,11 @@ pub async fn dashboard(
     let games = library::list_games(&state.pool, true).await?;
     let users = auth::list_users(&state.pool).await?;
     let invites = auth::list_invites(&state.pool).await?;
+    let last_scan = state
+        .last_scan
+        .read()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .clone();
     Ok(Template::render(
         "admin/index",
         context! {
@@ -48,10 +64,20 @@ pub async fn dashboard(
             games,
             users,
             invites,
+            scan_summary: last_scan.as_ref().map(|report| report.summary()),
+            last_scan,
+            auto_scan: state.config.scan.auto_import && state.config.scan.interval_minutes > 0,
+            scan_interval: state.config.scan.interval_minutes,
             invite_ttl_days: state.config.auth.invite_ttl_days,
             flash: flash_view(flash),
         },
     ))
+}
+
+#[post("/admin/scan")]
+pub async fn scan_now(state: &State<AppState>, _admin: AdminUser) -> FormResult {
+    let report = scan::run(state).await?;
+    flash_success("/admin", format!("Scan finished. {}", report.summary()))
 }
 
 // ---------------------------------------------------------------- games
@@ -69,24 +95,26 @@ pub async fn import_game(
     _admin: AdminUser,
     form: Form<ImportGameForm>,
 ) -> FormResult {
-    match library::import_game(
+    let game = match library::import_game(
         &state.pool,
         &state.config,
         &form.library_id,
         &form.folder,
-        &form.title,
+        Some(&form.title),
     )
     .await
     {
-        Ok(game) => flash_success(
-            uri!(game_page(id = &game.id)).to_string(),
-            format!(
-                "Imported \"{}\". Now import at least one version.",
-                game.title
-            ),
+        Ok(game) => game,
+        Err(error) => return flash_error("/admin", error),
+    };
+    state.metadata.request(&state.pool, &game.id, false).await?;
+    flash_success(
+        uri!(game_page(id = &game.id)).to_string(),
+        format!(
+            "Imported \"{}\". Now import at least one version.",
+            game.title
         ),
-        Err(error) => flash_error("/admin", error),
-    }
+    )
 }
 
 #[get("/admin/games/<id>")]
@@ -104,16 +132,22 @@ pub async fn game_page(
             Err(error) => (Vec::new(), Some(error.to_string())),
         };
     let platforms: Vec<&str> = Platform::ALL.iter().map(|p| p.as_str()).collect();
+    let channels: Vec<&str> = Channel::ALL.iter().map(|c| c.as_str()).collect();
     Ok(Template::render(
         "admin/game",
         context! {
             title: &game.title,
             user: &admin.0,
+            save_locations: game.save_locations(),
+            cover_url: game.cover_image.as_deref().map(assets::url),
+            banner_url: game.banner_image.as_deref().map(assets::url),
             game: &game,
             versions,
             unimported,
             scan_error,
             platforms,
+            channels,
+            metadata_enabled: state.metadata.is_enabled(),
             flash: flash_view(flash),
         },
     ))
@@ -124,6 +158,10 @@ pub struct GameForm {
     title: String,
     slug: String,
     description: Option<String>,
+    developers: Option<String>,
+    publishers: Option<String>,
+    genres: Option<String>,
+    release_date: Option<String>,
 }
 
 #[post("/admin/games/<id>", data = "<form>")]
@@ -134,18 +172,122 @@ pub async fn update_game(
     form: Form<GameForm>,
 ) -> FormResult {
     let back = uri!(game_page(id = id)).to_string();
-    match library::update_game(
-        &state.pool,
-        id,
-        &form.title,
-        &form.slug,
-        form.description.as_deref(),
-    )
-    .await
-    {
+    let details = GameDetails {
+        title: &form.title,
+        slug: &form.slug,
+        description: form.description.as_deref(),
+        developers: form.developers.as_deref(),
+        publishers: form.publishers.as_deref(),
+        genres: form.genres.as_deref(),
+        release_date: form.release_date.as_deref(),
+    };
+    match library::update_game(&state.pool, id, &details).await {
         Ok(()) => flash_success(back, "Saved."),
         Err(error) => flash_error(back, error),
     }
+}
+
+#[derive(FromForm)]
+pub struct MetadataForm {
+    pcgamingwiki_page: Option<String>,
+    steam_app_id: Option<String>,
+}
+
+/// Save lookup hints and re-fetch, replacing existing metadata and artwork.
+#[post("/admin/games/<id>/metadata", data = "<form>")]
+pub async fn fetch_metadata(
+    state: &State<AppState>,
+    _admin: AdminUser,
+    id: &str,
+    form: Form<MetadataForm>,
+) -> FormResult {
+    let back = uri!(game_page(id = id)).to_string();
+    let steam_app_id = match form.steam_app_id.as_deref().map(str::trim) {
+        None | Some("") => None,
+        Some(value) => match value.parse::<i64>() {
+            Ok(app_id) => Some(app_id),
+            Err(_) => {
+                return flash_error(back, Error::bad_request("Steam app ID must be a number"))
+            }
+        },
+    };
+    if let Err(error) = library::set_metadata_hints(
+        &state.pool,
+        id,
+        form.pcgamingwiki_page.as_deref(),
+        steam_app_id,
+    )
+    .await
+    {
+        return flash_error(back, error);
+    }
+    if !state.metadata.is_enabled() {
+        return flash_success(
+            back,
+            "Saved. Automatic metadata is turned off ([metadata] enabled = false).",
+        );
+    }
+    state.metadata.request(&state.pool, id, true).await?;
+    flash_success(back, "Fetching metadata… reload in a few seconds.")
+}
+
+#[derive(FromForm)]
+pub struct ImageForm<'r> {
+    cover: Option<TempFile<'r>>,
+    banner: Option<TempFile<'r>>,
+}
+
+async fn read_upload(file: &TempFile<'_>) -> Result<Vec<u8>> {
+    let mut bytes = Vec::new();
+    file.open()
+        .await?
+        .take(assets::MAX_IMAGE_BYTES as u64 + 1)
+        .read_to_end(&mut bytes)
+        .await?;
+    Ok(bytes)
+}
+
+#[post("/admin/games/<id>/images", data = "<form>")]
+pub async fn upload_images(
+    state: &State<AppState>,
+    _admin: AdminUser,
+    id: &str,
+    form: Form<ImageForm<'_>>,
+) -> FormResult {
+    let back = uri!(game_page(id = id)).to_string();
+    let mut changed = 0;
+    for (kind, file) in [
+        (ImageKind::Cover, &form.cover),
+        (ImageKind::Banner, &form.banner),
+    ] {
+        // Browsers send an empty part for an untouched file input.
+        let Some(file) = file.as_ref().filter(|file| file.len() > 0) else {
+            continue;
+        };
+        let bytes = read_upload(file).await?;
+        let name = match assets::store_image(&state.config, &bytes).await {
+            Ok(name) => name,
+            Err(error) => return flash_error(back, error),
+        };
+        library::set_game_image(&state.pool, &state.config, id, kind, Some(&name)).await?;
+        changed += 1;
+    }
+    if changed == 0 {
+        return flash_error(back, Error::bad_request("Choose an image to upload."));
+    }
+    flash_success(back, "Artwork updated.")
+}
+
+#[post("/admin/games/<id>/images/<kind>/remove")]
+pub async fn remove_image(
+    state: &State<AppState>,
+    _admin: AdminUser,
+    id: &str,
+    kind: &str,
+) -> FormResult {
+    let kind = ImageKind::parse(kind).ok_or(Error::NotFound)?;
+    library::set_game_image(&state.pool, &state.config, id, kind, None).await?;
+    flash_success(uri!(game_page(id = id)).to_string(), "Image removed.")
 }
 
 #[post("/admin/games/<id>/archive")]
@@ -169,8 +311,10 @@ pub async fn unarchive_game(state: &State<AppState>, _admin: AdminUser, id: &str
 pub struct VersionForm {
     name: String,
     platform: Platform,
+    channel: Option<Channel>,
     launch_command: String,
     setup_command: Option<String>,
+    make_current: bool,
 }
 
 #[post("/admin/games/<id>/versions", data = "<form>")]
@@ -185,8 +329,10 @@ pub async fn import_version(
     let input = NewVersion {
         name: &form.name,
         platform: form.platform,
+        channel: form.channel.unwrap_or_default(),
         launch_command: &form.launch_command,
         setup_command: form.setup_command.as_deref(),
+        make_current: form.make_current,
     };
     match library::import_version(&state.pool, &state.config, &game, input).await {
         Ok(version) => {
@@ -196,6 +342,52 @@ pub async fn import_version(
                 format!("Version \"{}\" imported; indexing files…", version.name),
             )
         }
+        Err(error) => flash_error(back, error),
+    }
+}
+
+#[derive(FromForm)]
+pub struct EditVersionForm {
+    channel: Option<Channel>,
+    launch_command: String,
+    setup_command: Option<String>,
+}
+
+#[post("/admin/versions/<id>", data = "<form>")]
+pub async fn update_version(
+    state: &State<AppState>,
+    _admin: AdminUser,
+    id: &str,
+    form: Form<EditVersionForm>,
+) -> FormResult {
+    let version = library::get_version(&state.pool, id).await?;
+    let back = uri!(game_page(id = &version.game_id)).to_string();
+    match library::update_version(
+        &state.pool,
+        id,
+        form.channel.unwrap_or_default(),
+        &form.launch_command,
+        form.setup_command.as_deref(),
+    )
+    .await
+    {
+        Ok(()) => flash_success(back, format!("Saved \"{}\".", version.name)),
+        Err(error) => flash_error(back, error),
+    }
+}
+
+#[post("/admin/versions/<id>/current")]
+pub async fn make_current(state: &State<AppState>, _admin: AdminUser, id: &str) -> FormResult {
+    let version = library::get_version(&state.pool, id).await?;
+    let back = uri!(game_page(id = &version.game_id)).to_string();
+    match library::set_current_version(&state.pool, id).await {
+        Ok(()) => flash_success(
+            back,
+            format!(
+                "\"{}\" is now the current {} {} version. Clients will update to it.",
+                version.name, version.platform, version.channel
+            ),
+        ),
         Err(error) => flash_error(back, error),
     }
 }
@@ -254,13 +446,18 @@ pub async fn delete_invite(state: &State<AppState>, _admin: AdminUser, id: &str)
     flash_success("/admin", "Invite deleted.")
 }
 
+fn not_yourself(admin: &AdminUser, id: &str, action: &str) -> Result<()> {
+    if id == admin.id {
+        Err(Error::bad_request(format!("You can't {action} yourself.")))
+    } else {
+        Ok(())
+    }
+}
+
 #[post("/admin/users/<id>/disable")]
 pub async fn disable_user(state: &State<AppState>, admin: AdminUser, id: &str) -> FormResult {
-    if id == admin.id {
-        return flash_error(
-            "/admin",
-            crate::error::Error::bad_request("You can't disable yourself."),
-        );
+    if let Err(error) = not_yourself(&admin, id, "disable") {
+        return flash_error("/admin", error);
     }
     auth::set_disabled(&state.pool, id, true).await?;
     flash_success("/admin", "User disabled and signed out everywhere.")
@@ -270,4 +467,20 @@ pub async fn disable_user(state: &State<AppState>, admin: AdminUser, id: &str) -
 pub async fn enable_user(state: &State<AppState>, _admin: AdminUser, id: &str) -> FormResult {
     auth::set_disabled(&state.pool, id, false).await?;
     flash_success("/admin", "User enabled.")
+}
+
+#[post("/admin/users/<id>/promote")]
+pub async fn promote_user(state: &State<AppState>, _admin: AdminUser, id: &str) -> FormResult {
+    auth::set_admin(&state.pool, id, true).await?;
+    flash_success("/admin", "User is now an admin.")
+}
+
+/// Admins can't demote themselves, so at least one admin always remains.
+#[post("/admin/users/<id>/demote")]
+pub async fn demote_user(state: &State<AppState>, admin: AdminUser, id: &str) -> FormResult {
+    if let Err(error) = not_yourself(&admin, id, "demote") {
+        return flash_error("/admin", error);
+    }
+    auth::set_admin(&state.pool, id, false).await?;
+    flash_success("/admin", "User is no longer an admin.")
 }

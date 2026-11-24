@@ -33,6 +33,8 @@ pub struct Config {
     pub data_dir: PathBuf,
     pub server: ServerConfig,
     pub auth: AuthConfig,
+    pub scan: ScanConfig,
+    pub metadata: MetadataConfig,
     /// Game library folders. Layout: `<path>/<game folder>/<version folder>/...`
     #[serde(rename = "library")]
     pub libraries: Vec<LibraryConfig>,
@@ -66,6 +68,26 @@ pub struct AuthConfig {
 }
 
 #[derive(Debug, Clone, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct ScanConfig {
+    /// Minutes between automatic library scans. 0 disables them (the admin
+    /// page's "Scan now" button still works).
+    pub interval_minutes: u64,
+    /// Import folders that carry a `ferric.version.toml` / `ferric.game.toml`
+    /// automatically during scheduled scans.
+    pub auto_import: bool,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct MetadataConfig {
+    /// Fetch descriptions, artwork and save locations from PCGamingWiki and
+    /// the Steam store when games are imported. This sends game titles to
+    /// those services; turn it off for a fully offline server.
+    pub enabled: bool,
+}
+
+#[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct LibraryConfig {
     /// Stable identifier stored in the database. Don't change it once games
@@ -80,6 +102,8 @@ impl Default for Config {
             data_dir: PathBuf::from("data"),
             server: ServerConfig::default(),
             auth: AuthConfig::default(),
+            scan: ScanConfig::default(),
+            metadata: MetadataConfig::default(),
             libraries: Vec::new(),
             manifest_chunk_size: crate::library::manifest::DEFAULT_CHUNK_SIZE,
         }
@@ -105,6 +129,21 @@ impl Default for AuthConfig {
             session_ttl_days: 30,
             invite_ttl_days: 7,
         }
+    }
+}
+
+impl Default for ScanConfig {
+    fn default() -> Self {
+        Self {
+            interval_minutes: 15,
+            auto_import: true,
+        }
+    }
+}
+
+impl Default for MetadataConfig {
+    fn default() -> Self {
+        Self { enabled: true }
     }
 }
 
@@ -197,6 +236,11 @@ impl Config {
 
     pub fn database_path(&self) -> PathBuf {
         self.data_dir.join("ferric.db")
+    }
+
+    /// Where cover art and other images are stored.
+    pub fn assets_dir(&self) -> PathBuf {
+        self.data_dir.join("assets")
     }
 
     pub fn secure_cookies(&self) -> bool {

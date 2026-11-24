@@ -5,10 +5,59 @@
 <p class="muted">Folder: {{ game.library_id }}/{{ game.folder }}</p>
 
 <section class="card">
+  <h2>Metadata</h2>
+  <p>Status: {% include "admin/metadata_status" %}
+    {% if game.metadata_fetched_at %}<span class="muted">· last fetched {{ game.metadata_fetched_at | datetime }}</span>{% endif %}</p>
+  {% if game.metadata_error %}<p class="muted">{{ game.metadata_error }}</p>{% endif %}
+  <form method="post" action="/admin/games/{{ game.id }}/metadata" class="stack">
+    <div class="two-col">
+      <label>PCGamingWiki page <span class="muted">(blank = search by title)</span>
+        <input name="pcgamingwiki_page" value="{{ game.pcgamingwiki_page | default(value='') }}" maxlength="200" placeholder="{{ game.title }}"></label>
+      <label>Steam app ID <span class="muted">(optional)</span>
+        <input name="steam_app_id" value="{{ game.steam_app_id | default(value='') }}" inputmode="numeric" pattern="[0-9]*"></label>
+    </div>
+    <div class="row">
+      <button type="submit">{% if metadata_enabled %}Save &amp; fetch metadata{% else %}Save{% endif %}</button>
+      <span class="muted small">{% if metadata_enabled %}Replaces details and artwork with data from PCGamingWiki and Steam.{% else %}Automatic metadata is off in ferric.toml.{% endif %}</span>
+    </div>
+  </form>
+</section>
+
+<section class="card">
+  <h2>Artwork</h2>
+  <div class="artwork">
+    <figure>
+      {% if cover_url %}<img class="cover" src="{{ cover_url }}" alt="Cover">{% else %}<div class="cover cover-placeholder">?</div>{% endif %}
+      <figcaption>Cover (portrait)
+        {% if cover_url %}<form method="post" action="/admin/games/{{ game.id }}/images/cover/remove" class="inline"><button type="submit" class="link small">Remove</button></form>{% endif %}
+      </figcaption>
+    </figure>
+    <figure class="wide">
+      {% if banner_url %}<img class="banner" src="{{ banner_url }}" alt="Banner">{% else %}<div class="banner cover-placeholder">?</div>{% endif %}
+      <figcaption>Banner (wide)
+        {% if banner_url %}<form method="post" action="/admin/games/{{ game.id }}/images/banner/remove" class="inline"><button type="submit" class="link small">Remove</button></form>{% endif %}
+      </figcaption>
+    </figure>
+  </div>
+  <form method="post" action="/admin/games/{{ game.id }}/images" enctype="multipart/form-data" class="row">
+    <label>Cover <input type="file" name="cover" accept="image/png,image/jpeg,image/webp"></label>
+    <label>Banner <input type="file" name="banner" accept="image/png,image/jpeg,image/webp"></label>
+    <button type="submit" class="small">Upload</button>
+    <span class="muted small">PNG, JPEG or WebP, up to 10 MiB.</span>
+  </form>
+</section>
+
+<section class="card">
   <h2>Details</h2>
   <form method="post" action="/admin/games/{{ game.id }}" class="stack">
-    <label>Title <input name="title" value="{{ game.title }}" required maxlength="200"></label>
-    <label>Slug <input name="slug" value="{{ game.slug }}" required maxlength="64"></label>
+    <div class="two-col">
+      <label>Title <input name="title" value="{{ game.title }}" required maxlength="200"></label>
+      <label>Slug <input name="slug" value="{{ game.slug }}" required maxlength="64"></label>
+      <label>Developers <input name="developers" value="{{ game.developers | default(value='') }}" maxlength="500"></label>
+      <label>Publishers <input name="publishers" value="{{ game.publishers | default(value='') }}" maxlength="500"></label>
+      <label>Genres <input name="genres" value="{{ game.genres | default(value='') }}" maxlength="500"></label>
+      <label>Release date <input name="release_date" value="{{ game.release_date | default(value='') }}" maxlength="100"></label>
+    </div>
     <label>Description <textarea name="description" rows="6">{{ game.description | default(value="") }}</textarea></label>
     <button type="submit">Save</button>
   </form>
@@ -21,17 +70,28 @@
   </div>
 </section>
 
+{% if save_locations | length > 0 %}
+<section class="card">
+  <h2>Save locations</h2>
+  <div class="table-wrap"><table>
+    <thead><tr><th>Platform</th><th>Path</th></tr></thead>
+    <tbody>{% for location in save_locations %}<tr><td>{{ location.platform }}</td><td><code>{{ location.path }}</code></td></tr>{% endfor %}</tbody>
+  </table></div>
+</section>
+{% endif %}
+
 <section class="card">
   <h2>Versions</h2>
+  <p class="muted small">The <strong>current</strong> version per platform and channel is what clients install and update to.</p>
   {% if versions | length == 0 %}<p class="muted">No versions imported yet.</p>{% else %}
   <div class="table-wrap"><table>
-    <thead><tr><th>Name</th><th>Platform</th><th>Launch</th><th>Status</th><th>Size</th><th></th></tr></thead>
+    <thead><tr><th>Name</th><th>Platform</th><th>Channel</th><th>Status</th><th>Size</th><th></th></tr></thead>
     <tbody>
     {% for version in versions %}
       <tr>
-        <td>{{ version.name }}</td>
+        <td>{{ version.name }}{% if version.is_current %} <span class="tag ok">current</span>{% endif %}</td>
         <td><span class="tag">{{ version.platform }}</span></td>
-        <td><code>{{ version.launch_command }}</code>{% if version.setup_command %}<br><span class="muted">setup:</span> <code>{{ version.setup_command }}</code>{% endif %}</td>
+        <td>{{ version.channel }}</td>
         <td>
           {% if version.manifest_status == "ready" %}<span class="tag ok">ready</span>
           {% elif version.manifest_status == "pending" %}<span class="tag">indexing…</span>
@@ -39,8 +99,28 @@
         </td>
         <td>{% if version.total_size %}{{ version.total_size | bytes }}{% endif %}</td>
         <td class="actions">
+          {% if version.manifest_status == "ready" and not version.is_current %}
+          <form method="post" action="/admin/versions/{{ version.id }}/current" class="inline"><button type="submit" class="small">Make current</button></form>
+          {% endif %}
           <form method="post" action="/admin/versions/{{ version.id }}/rescan" class="inline"><button type="submit" class="small secondary">Re-index</button></form>
           <form method="post" action="/admin/versions/{{ version.id }}/delete" class="inline"><button type="submit" class="small danger">Remove</button></form>
+        </td>
+      </tr>
+      <tr class="subrow">
+        <td colspan="6">
+          <details>
+            <summary>Launch: <code>{{ version.launch_command }}</code>{% if version.setup_command %} · setup: <code>{{ version.setup_command }}</code>{% endif %}</summary>
+            <form method="post" action="/admin/versions/{{ version.id }}" class="stack edit-version">
+              <div class="two-col">
+                <label>Launch command <input name="launch_command" value="{{ version.launch_command }}" required maxlength="1024"></label>
+                <label>Setup command <input name="setup_command" value="{{ version.setup_command | default(value='') }}" maxlength="1024"></label>
+                <label>Channel
+                  <select name="channel">{% for c in channels %}<option value="{{ c }}"{% if c == version.channel %} selected{% endif %}>{{ c }}</option>{% endfor %}</select>
+                </label>
+              </div>
+              <button type="submit" class="small">Save version</button>
+            </form>
+          </details>
         </td>
       </tr>
     {% endfor %}
@@ -52,23 +132,25 @@
   {% if scan_error %}
     <p class="flash flash-error">Can't read the game folder: {{ scan_error }}</p>
   {% elif unimported | length == 0 %}
-    <p class="muted">No new version folders. Add one inside <code>{{ game.folder }}/</code> on disk, then reload.</p>
+    <p class="muted">No new version folders. Add one inside <code>{{ game.folder }}/</code> on disk, then reload. Tip: put a <code>ferric.version.toml</code> in it and it's imported automatically.</p>
   {% else %}
   <form method="post" action="/admin/games/{{ game.id }}/versions" class="stack">
-    <label>Folder
-      <select name="name" required>
-        {% for folder in unimported %}<option value="{{ folder }}">{{ folder }}</option>{% endfor %}
-      </select>
-    </label>
-    <label>Platform
-      <select name="platform" required>
-        {% for p in platforms %}<option value="{{ p }}">{{ p }}</option>{% endfor %}
-      </select>
-    </label>
-    <label>Launch command <span class="muted">(relative to the version folder)</span>
-      <input name="launch_command" placeholder="bin/game.x86_64" required maxlength="1024"></label>
-    <label>Setup command <span class="muted">(optional, run once after install)</span>
-      <input name="setup_command" placeholder="redist/vcredist_x64.exe /quiet" maxlength="1024"></label>
+    <div class="two-col">
+      <label>Folder
+        <select name="name" required>{% for folder in unimported %}<option value="{{ folder }}">{{ folder }}</option>{% endfor %}</select>
+      </label>
+      <label>Platform
+        <select name="platform" required>{% for p in platforms %}<option value="{{ p }}">{{ p }}</option>{% endfor %}</select>
+      </label>
+      <label>Launch command <span class="muted">(relative to the version folder)</span>
+        <input name="launch_command" placeholder="bin/game.x86_64" required maxlength="1024"></label>
+      <label>Setup command <span class="muted">(optional, run once after install)</span>
+        <input name="setup_command" placeholder="redist/vcredist_x64.exe /quiet" maxlength="1024"></label>
+      <label>Channel
+        <select name="channel">{% for c in channels %}<option value="{{ c }}">{{ c }}</option>{% endfor %}</select>
+      </label>
+    </div>
+    <label class="check"><input type="checkbox" name="make_current" value="true" checked> Make this the current version once indexed</label>
     <button type="submit">Import version</button>
   </form>
   {% endif %}

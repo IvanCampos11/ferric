@@ -132,3 +132,37 @@ async fn security_headers_are_set() {
     assert!(csp.contains("frame-ancestors 'none'"));
     assert_eq!(response.headers().get_one("X-Frame-Options"), Some("DENY"));
 }
+
+#[rocket::async_test]
+async fn admins_can_promote_and_demote_others_but_not_themselves() {
+    let app = TestApp::new().await;
+    let admin = app.user("root", true).await;
+    let member = app.user("member", false).await;
+    app.login("root").await;
+
+    app.post_form(&format!("/admin/users/{}/promote", member.id), &[])
+        .await;
+    let promoted = ferric::auth::find_user(&app.pool, &member.id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(promoted.is_admin);
+
+    let response = app
+        .post_form(&format!("/admin/users/{}/demote", admin.id), &[])
+        .await;
+    assert_eq!(location(&response), "/admin");
+    let still = ferric::auth::find_user(&app.pool, &admin.id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(still.is_admin, "admins can't demote themselves");
+
+    app.post_form(&format!("/admin/users/{}/demote", member.id), &[])
+        .await;
+    let demoted = ferric::auth::find_user(&app.pool, &member.id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(!demoted.is_admin);
+}

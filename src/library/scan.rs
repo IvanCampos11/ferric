@@ -6,9 +6,12 @@ use std::path::{Path, PathBuf};
 use serde::Serialize;
 use sqlx::SqlitePool;
 
-use super::Game;
+use time::OffsetDateTime;
+
+use super::{spec, Game, NewVersion};
 use crate::config::Config;
 use crate::error::{Error, Result};
+use crate::state::AppState;
 
 #[derive(Debug, Serialize)]
 pub struct LibraryScan {
@@ -105,6 +108,175 @@ pub async fn unimported_versions(
         .into_iter()
         .filter(|folder| !imported.contains(folder))
         .collect())
+}
+
+/// Outcome of a scan, shown on the admin page.
+#[derive(Debug, Clone, Serialize)]
+pub struct ScanReport {
+    #[serde(with = "time::serde::rfc3339")]
+    pub finished_at: OffsetDateTime,
+    pub imported_games: Vec<String>,
+    pub imported_versions: Vec<String>,
+    /// Folders without a description file, waiting for a manual import.
+    pub needs_attention: usize,
+    pub errors: Vec<String>,
+}
+
+impl ScanReport {
+    pub fn summary(&self) -> String {
+        let mut parts = vec![format!(
+            "Imported {} game(s) and {} version(s).",
+            self.imported_games.len(),
+            self.imported_versions.len()
+        )];
+        if self.needs_attention > 0 {
+            parts.push(format!(
+                "{} folder(s) need a manual import.",
+                self.needs_attention
+            ));
+        }
+        if !self.errors.is_empty() {
+            parts.push(format!("{} problem(s) found.", self.errors.len()));
+        }
+        parts.join(" ")
+    }
+
+    fn error(&mut self, message: String) {
+        if self.errors.len() < 50 {
+            self.errors.push(message);
+        }
+    }
+}
+
+/// Whether any version folder under `dir` has a valid `ferric.version.toml`.
+/// Invalid ones are returned as errors.
+async fn has_version_spec(dir: &Path) -> (bool, Vec<String>) {
+    let mut errors = Vec::new();
+    let Ok(versions) = subdirs(dir.to_path_buf()).await else {
+        return (false, errors);
+    };
+    let mut found = false;
+    for version in versions {
+        match spec::read_version_spec(&dir.join(version)).await {
+            Ok(Some(_)) => found = true,
+            Ok(None) => {}
+            Err(error) => errors.push(error),
+        }
+    }
+    (found, errors)
+}
+
+/// Import every folder that describes itself (`ferric.game.toml` /
+/// `ferric.version.toml`), queue indexing and metadata, and count the rest.
+pub async fn run(state: &AppState) -> Result<ScanReport> {
+    let _guard = state.scan_lock.lock().await;
+    let (pool, config) = (&state.pool, &*state.config);
+    let mut report = ScanReport {
+        finished_at: crate::util::now(),
+        imported_games: Vec::new(),
+        imported_versions: Vec::new(),
+        needs_attention: 0,
+        errors: Vec::new(),
+    };
+
+    // New game folders.
+    for library in &config.libraries {
+        let imported: HashSet<String> =
+            sqlx::query_scalar("SELECT folder FROM games WHERE library_id = ?")
+                .bind(&library.id)
+                .fetch_all(pool)
+                .await?
+                .into_iter()
+                .collect();
+        let folders = match subdirs(library.path.clone()).await {
+            Ok(folders) => folders,
+            Err(error) => {
+                report.error(format!("library {}: {error}", library.id));
+                continue;
+            }
+        };
+        for folder in folders.into_iter().filter(|f| !imported.contains(f)) {
+            let dir = library.path.join(&folder);
+            let has_game_spec = match spec::read_game_spec(&dir).await {
+                Ok(game_spec) => game_spec.is_some(),
+                Err(error) => {
+                    report.error(error);
+                    continue;
+                }
+            };
+            let (has_valid_version, version_errors) = has_version_spec(&dir).await;
+            if !has_game_spec && !has_valid_version {
+                if version_errors.is_empty() {
+                    report.needs_attention += 1;
+                } else {
+                    version_errors
+                        .into_iter()
+                        .for_each(|error| report.error(error));
+                }
+                continue;
+            }
+            match super::import_game(pool, config, &library.id, &folder, None).await {
+                Ok(game) => {
+                    state.metadata.request(pool, &game.id, false).await?;
+                    report.imported_games.push(game.title);
+                }
+                Err(error) => report.error(format!("{folder}: {error}")),
+            }
+        }
+    }
+
+    // New version folders of imported games (including ones just imported).
+    for item in super::list_games(pool, false).await? {
+        let game = item.game;
+        let folders = match unimported_versions(pool, config, &game).await {
+            Ok(folders) => folders,
+            Err(error) => {
+                report.error(format!("{}: {error}", game.title));
+                continue;
+            }
+        };
+        for name in folders {
+            let dir = super::version_dir(config, &game, &name)?;
+            let version_spec = match spec::read_version_spec(&dir).await {
+                Ok(Some(version_spec)) => version_spec,
+                Ok(None) => {
+                    report.needs_attention += 1;
+                    continue;
+                }
+                Err(error) => {
+                    report.error(error);
+                    continue;
+                }
+            };
+            let input = NewVersion {
+                name: &name,
+                platform: version_spec.platform,
+                channel: version_spec.channel,
+                launch_command: &version_spec.launch,
+                setup_command: version_spec.setup.as_deref(),
+                make_current: version_spec.current,
+            };
+            match super::import_version(pool, config, &game, input).await {
+                Ok(version) => {
+                    state.manifests.enqueue(&version.id);
+                    report
+                        .imported_versions
+                        .push(format!("{} / {name}", game.title));
+                }
+                Err(error) => report.error(format!("{} / {name}: {error}", game.title)),
+            }
+        }
+    }
+
+    report.finished_at = crate::util::now();
+    if !report.imported_games.is_empty() || !report.imported_versions.is_empty() {
+        tracing::info!("library scan: {}", report.summary());
+    }
+    *state
+        .last_scan
+        .write()
+        .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(report.clone());
+    Ok(report)
 }
 
 #[cfg(test)]

@@ -196,6 +196,18 @@ pub async fn set_password(pool: &SqlitePool, user_id: &str, new_password: &str) 
     Ok(())
 }
 
+pub async fn set_admin(pool: &SqlitePool, user_id: &str, is_admin: bool) -> Result<()> {
+    let done = sqlx::query("UPDATE users SET is_admin = ? WHERE id = ?")
+        .bind(is_admin)
+        .bind(user_id)
+        .execute(pool)
+        .await?;
+    if done.rows_affected() == 0 {
+        return Err(Error::NotFound);
+    }
+    Ok(())
+}
+
 /// Disabling also kills the user's sessions and revokes their clients.
 pub async fn set_disabled(pool: &SqlitePool, user_id: &str, disabled: bool) -> Result<()> {
     let mut tx = pool.begin().await?;

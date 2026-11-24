@@ -1,20 +1,23 @@
 //! Ferric: a self-hosted game distribution server.
 
 pub mod admin;
+pub mod assets;
 pub mod auth;
 pub mod clients;
 pub mod config;
 pub mod db;
 pub mod error;
 pub mod library;
+pub mod metadata;
 pub mod rate_limit;
 pub mod state;
 pub mod util;
 pub mod web;
 
-use std::sync::Arc;
+use std::sync::{Arc, RwLock};
 use std::time::Duration;
 
+use rocket::data::{Limits, ToByteUnit};
 use rocket::figment::Figment;
 use rocket::fs::FileServer;
 use rocket::{Build, Rocket};
@@ -26,7 +29,8 @@ use crate::error::{Error, Result};
 use crate::rate_limit::RateLimits;
 use crate::state::AppState;
 
-/// Assemble the Rocket application. Also starts the manifest worker.
+/// Assemble the Rocket application. Also starts the background workers
+/// (manifest indexing, metadata lookups, scheduled library scans).
 pub async fn build_rocket(config: Config, pool: SqlitePool) -> Result<Rocket<Build>> {
     for (what, dir) in [
         ("server.templates_dir", &config.server.templates_dir),
@@ -42,6 +46,7 @@ pub async fn build_rocket(config: Config, pool: SqlitePool) -> Result<Rocket<Bui
 
     let config = Arc::new(config);
     let manifests = library::worker::start(pool.clone(), Arc::clone(&config)).await?;
+    let metadata = metadata::start(pool.clone(), Arc::clone(&config)).await?;
 
     // Rocket is configured from ferric.toml only (no Rocket.toml / ROCKET_* env).
     let mut figment = Figment::from(rocket::Config::default())
@@ -49,7 +54,14 @@ pub async fn build_rocket(config: Config, pool: SqlitePool) -> Result<Rocket<Bui
         .merge(("port", config.server.port))
         .merge(("template_dir", config.server.templates_dir.clone()))
         .merge(("ident", "Ferric"))
-        .merge(("cli_colors", false));
+        .merge(("cli_colors", false))
+        // Image uploads go through multipart forms.
+        .merge((
+            "limits",
+            Limits::default()
+                .limit("file", 11.mebibytes())
+                .limit("data-form", 23.mebibytes()),
+        ));
     figment = match &config.server.ip_header {
         Some(header) => figment.merge(("ip_header", header.clone())),
         None => figment.merge(("ip_header", false)),
@@ -58,9 +70,26 @@ pub async fn build_rocket(config: Config, pool: SqlitePool) -> Result<Rocket<Bui
     let state = AppState {
         pool,
         config: Arc::clone(&config),
-        limits: RateLimits::default(),
+        limits: Arc::new(RateLimits::default()),
         manifests,
+        metadata,
+        last_scan: Arc::new(RwLock::new(None)),
+        scan_lock: Arc::new(tokio::sync::Mutex::new(())),
     };
+
+    if config.scan.auto_import && config.scan.interval_minutes > 0 {
+        let scan_state = state.clone();
+        let interval = Duration::from_secs(config.scan.interval_minutes * 60);
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_secs(5)).await;
+            loop {
+                if let Err(error) = library::scan::run(&scan_state).await {
+                    tracing::warn!(%error, "scheduled library scan failed");
+                }
+                tokio::time::sleep(interval).await;
+            }
+        });
+    }
 
     Ok(rocket::custom(figment)
         .manage(state)
@@ -71,6 +100,7 @@ pub async fn build_rocket(config: Config, pool: SqlitePool) -> Result<Rocket<Bui
         .mount("/", library::routes::routes())
         .mount("/", clients::routes::routes())
         .mount("/", admin::routes())
+        .mount("/", assets::routes())
         .mount("/api/v1/client", clients::api::routes())
         .mount("/static", FileServer::from(&config.server.static_dir))
         .register("/", web::catchers()))

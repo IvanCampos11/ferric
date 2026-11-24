@@ -1,9 +1,23 @@
 {% extends "base" %}
 {% block content %}
 <p><a href="/">&larr; Library</a></p>
-<h1>{{ game.title }}{% if game.archived_at %} <span class="tag">archived</span>{% endif %}</h1>
-{% if user.is_admin %}<p><a href="/admin/games/{{ game.id }}">Manage this game</a></p>{% endif %}
-{% if playtime > 0 %}<p class="muted">You've played {{ playtime | duration }}.</p>{% endif %}
+{% if banner_url %}<img class="banner" src="{{ banner_url }}" alt="">{% endif %}
+
+<div class="game-head">
+  {% if cover_url %}<img class="cover game-cover" src="{{ cover_url }}" alt="">{% endif %}
+  <div>
+    <h1>{{ game.title }}{% if game.archived_at %} <span class="tag">archived</span>{% endif %}</h1>
+    <dl class="facts">
+      {% if game.developers %}<dt>Developer</dt><dd>{{ game.developers }}</dd>{% endif %}
+      {% if game.publishers %}<dt>Publisher</dt><dd>{{ game.publishers }}</dd>{% endif %}
+      {% if game.release_date %}<dt>Released</dt><dd>{{ game.release_date }}</dd>{% endif %}
+      {% if game.genres %}<dt>Genres</dt><dd>{{ game.genres }}</dd>{% endif %}
+      {% if playtime > 0 %}<dt>Your playtime</dt><dd>{{ playtime | duration }}</dd>{% endif %}
+    </dl>
+    {% if user.is_admin %}<p><a href="/admin/games/{{ game.id }}">Manage this game</a></p>{% endif %}
+  </div>
+</div>
+
 {% if game.description %}<div class="description">{{ game.description }}</div>{% endif %}
 
 <h2>Versions</h2>
@@ -11,12 +25,13 @@
   <p class="muted">No downloadable versions yet.</p>
 {% else %}
 <div class="table-wrap"><table>
-  <thead><tr><th>Version</th><th>Platform</th><th>Size</th><th>Added</th></tr></thead>
+  <thead><tr><th>Version</th><th>Platform</th><th>Channel</th><th>Size</th><th>Added</th></tr></thead>
   <tbody>
   {% for version in versions %}
     <tr>
-      <td>{{ version.name }}</td>
+      <td>{{ version.name }}{% if version.is_current %} <span class="tag ok">current</span>{% endif %}</td>
       <td><span class="tag">{{ version.platform }}</span></td>
+      <td>{{ version.channel }}</td>
       <td>{{ version.total_size | default(value=0) | bytes }}</td>
       <td>{{ version.created_at | datetime }}</td>
     </tr>
@@ -24,5 +39,18 @@
   </tbody>
 </table></div>
 <p class="muted">Install and play through the Ferric desktop client.</p>
+{% endif %}
+
+{% if save_locations | length > 0 %}
+<h2>Save locations</h2>
+<div class="table-wrap"><table>
+  <thead><tr><th>Platform</th><th>Path</th></tr></thead>
+  <tbody>
+  {% for location in save_locations %}
+    <tr><td>{{ location.platform }}</td><td><code>{{ location.path }}</code></td></tr>
+  {% endfor %}
+  </tbody>
+</table></div>
+<p class="muted small">From <a href="https://www.pcgamingwiki.com/wiki/{{ game.pcgamingwiki_page | default(value=game.title) | urlencode }}" rel="noopener noreferrer">PCGamingWiki</a>. <code>{…}</code> parts are PCGamingWiki path variables such as <code>{localappdata}</code>.</p>
 {% endif %}
 {% endblock content %}

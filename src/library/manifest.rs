@@ -72,6 +72,10 @@ pub fn generate(root: &Path, chunk_size: u64) -> io::Result<Manifest> {
         if !file_type.is_file() {
             continue;
         }
+        // The version description is for the server, not the install.
+        if entry.depth() == 1 && entry.file_name() == super::spec::VERSION_FILE {
+            continue;
+        }
 
         let relative = relative_path(root, entry.path())?;
         let metadata = entry.metadata().map_err(io::Error::other)?;
@@ -150,6 +154,80 @@ fn is_executable(_: &std::fs::Metadata) -> bool {
     false
 }
 
+/// What a client must download to go from one version to another.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Delta {
+    pub chunk_size: u64,
+    /// Total bytes of the chunks listed in `files`.
+    pub download_bytes: u64,
+    /// Files in the target manifest that are new or have changed chunks.
+    pub files: Vec<DeltaFile>,
+    /// Paths present in the old version but not the new one.
+    pub removed: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct DeltaFile {
+    /// Index into the target manifest's `files` (use it for chunk URLs).
+    pub index: usize,
+    pub path: String,
+    /// Chunk indexes to download. Empty for a new empty file.
+    pub chunks: Vec<usize>,
+}
+
+/// Compare two manifests chunk by chunk. Unchanged chunks at the same
+/// position of the same path can be kept; everything else is listed.
+pub fn delta(from: &Manifest, to: &Manifest) -> Delta {
+    let old: std::collections::HashMap<&str, &ManifestFile> = from
+        .files
+        .iter()
+        .map(|file| (file.path.as_str(), file))
+        .collect();
+    let comparable = from.chunk_size == to.chunk_size;
+
+    let mut files = Vec::new();
+    let mut download_bytes = 0;
+    for (index, file) in to.files.iter().enumerate() {
+        let previous = old.get(file.path.as_str()).filter(|_| comparable);
+        let chunks: Vec<usize> = file
+            .chunks
+            .iter()
+            .enumerate()
+            .filter(|(i, hash)| previous.and_then(|p| p.chunks.get(*i)) != Some(*hash))
+            .map(|(i, _)| i)
+            .collect();
+        if chunks.is_empty() && old.contains_key(file.path.as_str()) {
+            continue; // identical (or truncated: the manifest's size says so)
+        }
+        download_bytes += chunks
+            .iter()
+            .filter_map(|&i| file.chunk_range(to.chunk_size, i))
+            .map(|(_, len)| len)
+            .sum::<u64>();
+        files.push(DeltaFile {
+            index,
+            path: file.path.clone(),
+            chunks,
+        });
+    }
+
+    let new_paths: std::collections::HashSet<&str> =
+        to.files.iter().map(|file| file.path.as_str()).collect();
+    let removed = from
+        .files
+        .iter()
+        .filter(|file| !new_paths.contains(file.path.as_str()))
+        .map(|file| file.path.clone())
+        .collect();
+
+    Delta {
+        chunk_size: to.chunk_size,
+        download_bytes,
+        files,
+        removed,
+    }
+}
+
 /// Map a manifest path back onto disk, refusing anything but plain
 /// components. Defence in depth: manifest paths are produced by us.
 pub fn resolve(root: &Path, relative: &str) -> Option<PathBuf> {
@@ -214,6 +292,56 @@ mod tests {
         let manifest = generate(dir.path(), DEFAULT_CHUNK_SIZE).unwrap();
         assert_eq!(manifest.files.len(), 1);
         assert!(manifest.files[0].executable);
+    }
+
+    #[test]
+    fn delta_lists_only_changed_chunks() {
+        let from_dir = tempfile::tempdir().unwrap();
+        std::fs::write(from_dir.path().join("game"), b"aaaabbbbcccc").unwrap();
+        std::fs::write(from_dir.path().join("old.txt"), b"x").unwrap();
+        std::fs::write(from_dir.path().join("same"), b"1234").unwrap();
+        let to_dir = tempfile::tempdir().unwrap();
+        std::fs::write(to_dir.path().join("game"), b"aaaaBBBBccccdd").unwrap();
+        std::fs::write(to_dir.path().join("new.txt"), b"").unwrap();
+        std::fs::write(to_dir.path().join("same"), b"1234").unwrap();
+        std::fs::write(to_dir.path().join(super::super::spec::VERSION_FILE), b"x").unwrap();
+
+        let from = generate(from_dir.path(), 4).unwrap();
+        let to = generate(to_dir.path(), 4).unwrap();
+        assert!(to
+            .files
+            .iter()
+            .all(|f| f.path != super::super::spec::VERSION_FILE));
+
+        let delta = delta(&from, &to);
+        assert_eq!(
+            delta.files,
+            vec![
+                DeltaFile {
+                    index: 0,
+                    path: "game".into(),
+                    chunks: vec![1, 3]
+                },
+                DeltaFile {
+                    index: 1,
+                    path: "new.txt".into(),
+                    chunks: vec![]
+                },
+            ]
+        );
+        assert_eq!(delta.download_bytes, 6);
+        assert_eq!(delta.removed, vec!["old.txt".to_string()]);
+    }
+
+    #[test]
+    fn delta_with_different_chunk_sizes_downloads_everything() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("f"), b"abcdefgh").unwrap();
+        let from = generate(dir.path(), 4).unwrap();
+        let to = generate(dir.path(), 8).unwrap();
+        let delta = delta(&from, &to);
+        assert_eq!(delta.files[0].chunks, vec![0]);
+        assert_eq!(delta.download_bytes, 8);
     }
 
     #[test]

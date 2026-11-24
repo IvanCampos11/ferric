@@ -3,6 +3,31 @@
 <h1>Admin</h1>
 
 <section class="card">
+  <div class="row between">
+    <h2>Library scan</h2>
+    <form method="post" action="/admin/scan" class="inline"><button type="submit" class="small">Scan now</button></form>
+  </div>
+  <p class="muted">
+    {% if auto_scan %}Folders with a <code>ferric.version.toml</code> or <code>ferric.game.toml</code> are imported automatically every {{ scan_interval }} minutes.
+    {% else %}Automatic scanning is off. "Scan now" imports folders that have a <code>ferric.version.toml</code> or <code>ferric.game.toml</code>.{% endif %}
+  </p>
+  {% if last_scan %}
+    <p>Last scan {{ last_scan.finished_at | datetime }}: {{ scan_summary }}</p>
+    {% if last_scan.imported_games | length > 0 or last_scan.imported_versions | length > 0 %}
+    <ul class="compact">
+      {% for name in last_scan.imported_games %}<li>New game: {{ name }}</li>{% endfor %}
+      {% for name in last_scan.imported_versions %}<li>New version: {{ name }}</li>{% endfor %}
+    </ul>
+    {% endif %}
+    {% if last_scan.errors | length > 0 %}
+    <div class="flash flash-error"><strong>Problems</strong>
+      <ul class="compact">{% for error in last_scan.errors %}<li>{{ error }}</li>{% endfor %}</ul>
+    </div>
+    {% endif %}
+  {% endif %}
+</section>
+
+<section class="card">
   <h2>Libraries</h2>
   {% if libraries | length == 0 %}
     <p class="muted">No libraries configured. Add a <code>[[library]]</code> section to <code>ferric.toml</code> and restart.</p>
@@ -40,13 +65,14 @@
   <h2>Games</h2>
   {% if games | length == 0 %}<p class="muted">No games imported yet.</p>{% else %}
   <div class="table-wrap"><table>
-    <thead><tr><th>Title</th><th>Folder</th><th>Platforms</th><th>Status</th></tr></thead>
+    <thead><tr><th>Title</th><th>Folder</th><th>Platforms</th><th>Metadata</th><th>Status</th></tr></thead>
     <tbody>
     {% for game in games %}
       <tr>
         <td><a href="/admin/games/{{ game.id }}">{{ game.title }}</a></td>
         <td class="muted">{{ game.library_id }}/{{ game.folder }}</td>
         <td>{% if game.platforms %}{% for p in game.platforms | split(pat=",") %}<span class="tag">{{ p }}</span>{% endfor %}{% else %}<span class="muted">none ready</span>{% endif %}</td>
+        <td>{% include "admin/metadata_status" %}</td>
         <td>{% if game.archived_at %}<span class="tag">archived</span>{% endif %}</td>
       </tr>
     {% endfor %}
@@ -66,8 +92,13 @@
         <td>{{ u.display_name }}</td>
         <td>{% if u.is_admin %}admin{% else %}member{% endif %}{% if u.disabled_at %} <span class="tag">disabled</span>{% endif %}</td>
         <td>{{ u.created_at | datetime }}</td>
-        <td>
+        <td class="actions">
           {% if u.id != user.id %}
+            {% if u.is_admin %}
+            <form method="post" action="/admin/users/{{ u.id }}/demote" class="inline"><button type="submit" class="small secondary">Make member</button></form>
+            {% else %}
+            <form method="post" action="/admin/users/{{ u.id }}/promote" class="inline"><button type="submit" class="small secondary">Make admin</button></form>
+            {% endif %}
             {% if u.disabled_at %}
             <form method="post" action="/admin/users/{{ u.id }}/enable" class="inline"><button type="submit" class="small secondary">Enable</button></form>
             {% else %}

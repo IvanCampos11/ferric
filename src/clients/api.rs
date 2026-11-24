@@ -8,13 +8,16 @@ use rocket::response::{self, Responder, Response};
 use rocket::serde::json::Json;
 use rocket::{get, post, routes, Route, State};
 use serde::{Deserialize, Serialize};
+use std::pin::Pin;
+use std::task::{Context, Poll};
 use time::OffsetDateTime;
-use tokio::io::{AsyncReadExt, AsyncSeekExt};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncSeek, AsyncSeekExt, ReadBuf};
 
 use super::{Client, PollOutcome, POLL_INTERVAL_SECONDS};
+use crate::assets;
 use crate::auth::User;
 use crate::error::{Error, Result};
-use crate::library::{self, manifest::Manifest, Game, Version};
+use crate::library::{self, manifest::Manifest, Game, SaveLocation, Version};
 use crate::rate_limit::ClientIp;
 use crate::state::AppState;
 use crate::util::format_user_code;
@@ -28,6 +31,7 @@ pub fn routes() -> Vec<Route> {
         library_list,
         game_detail,
         version_manifest,
+        version_delta,
         chunk,
         playtime,
     ]
@@ -176,6 +180,10 @@ pub struct VersionDto {
     id: String,
     name: String,
     platform: String,
+    channel: String,
+    /// The version clients should install / update to for this
+    /// platform and channel.
+    is_current: bool,
     launch_command: String,
     setup_command: Option<String>,
     total_size: Option<i64>,
@@ -189,6 +197,8 @@ impl From<Version> for VersionDto {
             id: version.id,
             name: version.name,
             platform: version.platform,
+            channel: version.channel,
+            is_current: version.is_current,
             launch_command: version.launch_command,
             setup_command: version.setup_command,
             total_size: version.total_size,
@@ -203,6 +213,15 @@ pub struct GameDto {
     slug: String,
     title: String,
     description: Option<String>,
+    developers: Option<String>,
+    publishers: Option<String>,
+    genres: Option<String>,
+    release_date: Option<String>,
+    steam_app_id: Option<i64>,
+    /// Server-relative URLs (`/assets/...`); fetch with the same bearer token.
+    cover_url: Option<String>,
+    banner_url: Option<String>,
+    save_locations: Vec<SaveLocation>,
     #[serde(with = "time::serde::rfc3339")]
     updated_at: OffsetDateTime,
     versions: Vec<VersionDto>,
@@ -216,10 +235,18 @@ async fn game_dto(state: &AppState, game: Game) -> Result<GameDto> {
         .map(VersionDto::from)
         .collect();
     Ok(GameDto {
+        save_locations: game.save_locations(),
+        cover_url: game.cover_image.as_deref().map(assets::url),
+        banner_url: game.banner_image.as_deref().map(assets::url),
         id: game.id,
         slug: game.slug,
         title: game.title,
         description: game.description,
+        developers: game.developers,
+        publishers: game.publishers,
+        genres: game.genres,
+        release_date: game.release_date,
+        steam_app_id: game.steam_app_id,
         updated_at: game.updated_at,
         versions,
     })
@@ -289,22 +316,116 @@ pub async fn version_manifest(
     }))
 }
 
-/// One chunk of one file, streamed from disk.
+#[derive(Serialize)]
+pub struct DeltaResponse {
+    from: String,
+    to: String,
+    #[serde(flatten)]
+    delta: library::manifest::Delta,
+}
+
+/// What to download to update an install from version `from` to `<id>`.
+#[get("/versions/<id>/delta?<from>")]
+pub async fn version_delta(
+    state: &State<AppState>,
+    _auth: ClientAuth,
+    id: &str,
+    from: &str,
+) -> Result<Json<DeltaResponse>> {
+    let (_, to_version, to_manifest) = downloadable(state, id).await?;
+    let from_version = library::get_version(&state.pool, from).await?;
+    if from_version.game_id != to_version.game_id {
+        return Err(Error::bad_request(
+            "both versions must belong to the same game",
+        ));
+    }
+    let from_manifest = library::load_manifest(&state.pool, from).await?;
+    Ok(Json(DeltaResponse {
+        from: from_version.id,
+        to: to_version.id,
+        delta: library::manifest::delta(&from_manifest, &to_manifest),
+    }))
+}
+
+/// One chunk of one file, streamed from disk with an exact Content-Length.
 pub struct ChunkBody {
-    file: tokio::io::Take<tokio::fs::File>,
+    reader: ChunkReader,
     sha256: String,
-    length: u64,
 }
 
 impl<'r> Responder<'r, 'static> for ChunkBody {
     fn respond_to(self, _: &'r Request<'_>) -> response::Result<'static> {
+        let length = self.reader.length;
         Response::build()
             .header(ContentType::Binary)
             .raw_header("X-Ferric-Chunk-Sha256", self.sha256)
-            .raw_header("X-Ferric-Chunk-Length", self.length.to_string())
+            .raw_header("X-Ferric-Chunk-Length", length.to_string())
             .raw_header("Cache-Control", "private, no-store")
-            .streamed_body(self.file)
+            .sized_body(usize::try_from(length).ok(), self.reader)
             .ok()
+    }
+}
+
+/// Reads exactly `length` bytes from an already-positioned file.
+///
+/// Rocket's sized bodies must be seekable; this only supports the "where am
+/// I / how long am I" seeks used to measure a body, and errors on anything
+/// that would actually move, rather than pretending to.
+pub struct ChunkReader {
+    inner: tokio::io::Take<tokio::fs::File>,
+    length: u64,
+    position: u64,
+    seek_target: u64,
+}
+
+impl ChunkReader {
+    fn new(file: tokio::fs::File, length: u64) -> Self {
+        Self {
+            inner: file.take(length),
+            length,
+            position: 0,
+            seek_target: 0,
+        }
+    }
+}
+
+impl AsyncRead for ChunkReader {
+    fn poll_read(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &mut ReadBuf<'_>,
+    ) -> Poll<std::io::Result<()>> {
+        let before = buf.filled().len();
+        let result = Pin::new(&mut self.inner).poll_read(cx, buf);
+        if let Poll::Ready(Ok(())) = result {
+            self.position += (buf.filled().len() - before) as u64;
+        }
+        result
+    }
+}
+
+impl AsyncSeek for ChunkReader {
+    fn start_seek(mut self: Pin<&mut Self>, target: std::io::SeekFrom) -> std::io::Result<()> {
+        let resolved = match target {
+            std::io::SeekFrom::Start(offset) => Some(offset),
+            std::io::SeekFrom::Current(delta) => self.position.checked_add_signed(delta),
+            std::io::SeekFrom::End(delta) => self.length.checked_add_signed(delta),
+        };
+        match resolved {
+            Some(offset) if offset == self.position || offset == self.length => {
+                self.seek_target = offset;
+                Ok(())
+            }
+            _ => Err(std::io::Error::new(
+                std::io::ErrorKind::Unsupported,
+                "chunk bodies can't seek",
+            )),
+        }
+    }
+
+    fn poll_complete(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<std::io::Result<u64>> {
+        // Measuring seeks (to the end and back) don't move the real cursor.
+        Poll::Ready(Ok(self.seek_target))
     }
 }
 
@@ -337,9 +458,8 @@ pub async fn chunk(
     let mut file = tokio::fs::File::open(&path).await?;
     file.seek(std::io::SeekFrom::Start(offset)).await?;
     Ok(ChunkBody {
-        file: file.take(length),
+        reader: ChunkReader::new(file, length),
         sha256: entry.chunks[chunk_index].clone(),
-        length,
     })
 }
 

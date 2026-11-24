@@ -1,0 +1,5 @@
+{% if game.metadata_status == "done" %}<span class="tag ok">fetched</span>
+{% elif game.metadata_status == "pending" %}<span class="tag">fetching…</span>
+{% elif game.metadata_status == "not_found" %}<span class="tag">no match</span>
+{% elif game.metadata_status == "failed" %}<span class="tag bad">failed</span>
+{% else %}<span class="muted">—</span>{% endif %}

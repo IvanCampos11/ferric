@@ -1,12 +1,13 @@
 //! Games and their versions, backed by folders in configured libraries.
 //!
 //! On-disk layout: `<library path>/<game folder>/<version folder>/...files`.
-//! Games and versions are imported explicitly by an admin; Ferric never
-//! writes to library folders.
+//! Games and versions are imported by an admin or by a scan (see `spec`);
+//! Ferric never writes to library folders.
 
 pub mod manifest;
 pub mod routes;
 pub mod scan;
+pub mod spec;
 pub mod worker;
 
 use std::collections::HashMap;
@@ -14,7 +15,7 @@ use std::path::PathBuf;
 
 use rocket::FromFormField;
 use serde::{Deserialize, Serialize};
-use sqlx::{FromRow, SqlitePool};
+use sqlx::{FromRow, SqliteConnection, SqlitePool};
 use time::OffsetDateTime;
 
 use crate::config::Config;
@@ -47,20 +48,73 @@ impl Platform {
     }
 }
 
+/// Release channel. Clients follow `stable` unless the user opts into `beta`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, FromFormField)]
+#[serde(rename_all = "lowercase")]
+pub enum Channel {
+    #[default]
+    Stable,
+    Beta,
+}
+
+impl Channel {
+    pub const ALL: [Channel; 2] = [Channel::Stable, Channel::Beta];
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Channel::Stable => "stable",
+            Channel::Beta => "beta",
+        }
+    }
+}
+
+/// Where a game keeps its saves on one platform, from PCGamingWiki.
+/// `path` uses PCGamingWiki path variables such as `{localappdata}` or
+/// `{xdgdatahome}` (see docs/client-api.md).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SaveLocation {
+    pub platform: String,
+    pub path: String,
+}
+
 #[derive(Debug, Clone, FromRow, Serialize)]
 pub struct Game {
     pub id: String,
     pub slug: String,
     pub title: String,
+    /// A person chose this title (import form, ferric.game.toml or edit).
+    pub title_is_custom: bool,
     pub description: Option<String>,
     pub library_id: String,
     pub folder: String,
+    pub developers: Option<String>,
+    pub publishers: Option<String>,
+    pub genres: Option<String>,
+    pub release_date: Option<String>,
+    pub steam_app_id: Option<i64>,
+    pub pcgamingwiki_page: Option<String>,
+    pub cover_image: Option<String>,
+    pub banner_image: Option<String>,
+    pub save_locations_json: Option<String>,
+    pub metadata_status: String,
+    pub metadata_error: Option<String>,
+    #[serde(with = "time::serde::rfc3339::option")]
+    pub metadata_fetched_at: Option<OffsetDateTime>,
     #[serde(with = "time::serde::rfc3339")]
     pub created_at: OffsetDateTime,
     #[serde(with = "time::serde::rfc3339")]
     pub updated_at: OffsetDateTime,
     #[serde(with = "time::serde::rfc3339::option")]
     pub archived_at: Option<OffsetDateTime>,
+}
+
+impl Game {
+    pub fn save_locations(&self) -> Vec<SaveLocation> {
+        self.save_locations_json
+            .as_deref()
+            .and_then(|json| serde_json::from_str(json).ok())
+            .unwrap_or_default()
+    }
 }
 
 /// A game plus the platforms it has downloadable versions for.
@@ -79,6 +133,9 @@ pub struct Version {
     pub game_id: String,
     pub name: String,
     pub platform: String,
+    pub channel: String,
+    pub is_current: bool,
+    pub promote_when_ready: bool,
     pub launch_command: String,
     pub setup_command: Option<String>,
     pub manifest_status: String,
@@ -94,10 +151,45 @@ impl Version {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ImageKind {
+    Cover,
+    Banner,
+}
+
+impl ImageKind {
+    pub fn parse(value: &str) -> Option<Self> {
+        match value {
+            "cover" => Some(Self::Cover),
+            "banner" => Some(Self::Banner),
+            _ => None,
+        }
+    }
+
+    fn column(self) -> &'static str {
+        match self {
+            ImageKind::Cover => "cover_image",
+            ImageKind::Banner => "banner_image",
+        }
+    }
+}
+
 const GAME_COLUMNS: &str =
-    "id, slug, title, description, library_id, folder, created_at, updated_at, archived_at";
-const VERSION_COLUMNS: &str = "id, game_id, name, platform, launch_command, setup_command, \
-     manifest_status, manifest_error, total_size, created_at";
+    "id, slug, title, title_is_custom, description, library_id, folder, developers, \
+     publishers, genres, release_date, steam_app_id, pcgamingwiki_page, cover_image, \
+     banner_image, save_locations_json, metadata_status, metadata_error, metadata_fetched_at, \
+     created_at, updated_at, archived_at";
+const VERSION_COLUMNS: &str = "id, game_id, name, platform, channel, is_current, \
+     promote_when_ready, launch_command, setup_command, manifest_status, manifest_error, \
+     total_size, created_at";
+
+fn prefixed(columns: &str, alias: &str) -> String {
+    columns
+        .split(',')
+        .map(|column| format!("{alias}.{}", column.trim()))
+        .collect::<Vec<_>>()
+        .join(", ")
+}
 
 // ---------------------------------------------------------------- paths
 
@@ -124,18 +216,14 @@ pub fn version_dir(config: &Config, game: &Game, version_name: &str) -> Result<P
 // ---------------------------------------------------------------- games
 
 pub async fn list_games(pool: &SqlitePool, include_archived: bool) -> Result<Vec<GameListItem>> {
-    let columns = GAME_COLUMNS
-        .split(", ")
-        .map(|column| format!("g.{column}"))
-        .collect::<Vec<_>>()
-        .join(", ");
     Ok(sqlx::query_as(&format!(
-        "SELECT {columns},
+        "SELECT {},
             (SELECT GROUP_CONCAT(DISTINCT v.platform) FROM game_versions v
              WHERE v.game_id = g.id AND v.manifest_status = 'ready') AS platforms
          FROM games g
          WHERE ? OR g.archived_at IS NULL
-         ORDER BY g.title COLLATE NOCASE"
+         ORDER BY g.title COLLATE NOCASE",
+        prefixed(GAME_COLUMNS, "g")
     ))
     .bind(include_archived)
     .fetch_all(pool)
@@ -166,35 +254,47 @@ fn clean_title(title: &str) -> Result<String> {
     Ok(title.to_string())
 }
 
-fn clean_description(description: Option<&str>) -> Result<Option<String>> {
-    let description = description.map(str::trim).filter(|text| !text.is_empty());
-    if description.is_some_and(|text| text.chars().count() > 20_000) {
-        return Err(Error::bad_request("description is too long"));
+/// Trim, drop if empty, enforce a length limit.
+fn clean_text(value: Option<&str>, max_chars: usize, what: &str) -> Result<Option<String>> {
+    let value = value.map(str::trim).filter(|text| !text.is_empty());
+    if value.is_some_and(|text| text.chars().count() > max_chars) {
+        return Err(Error::bad_request(format!("{what} is too long")));
     }
-    Ok(description.map(str::to_string))
+    Ok(value.map(str::to_string))
 }
 
-/// Import a game folder from a library.
+/// Import a game folder from a library. `title` falls back to the folder's
+/// `ferric.game.toml`, then to the folder name. Hints from that file
+/// (PCGamingWiki page, Steam app id) are stored for metadata lookups.
 pub async fn import_game(
     pool: &SqlitePool,
     config: &Config,
     library_id: &str,
     folder: &str,
-    title: &str,
+    title: Option<&str>,
 ) -> Result<Game> {
     let library = config
         .library(library_id)
         .ok_or_else(|| Error::bad_request("unknown library"))?;
-    if !is_safe_component(folder) || !scan::is_real_dir(&library.path.join(folder)).await {
+    let dir = library.path.join(folder);
+    if !is_safe_component(folder) || !scan::is_real_dir(&dir).await {
         return Err(Error::bad_request(
             "that folder does not exist in the library",
         ));
     }
-    let title = clean_title(if title.trim().is_empty() {
-        folder
-    } else {
+    let game_spec = spec::read_game_spec(&dir)
+        .await
+        .map_err(Error::BadRequest)?
+        .unwrap_or_default();
+
+    let title = clean_title(
         title
-    })?;
+            .filter(|title| !title.trim().is_empty())
+            .or(game_spec.title.as_deref())
+            .unwrap_or(folder),
+    )?;
+    let title_is_custom = game_spec.title.is_some() || title != folder;
+    let pcgamingwiki_page = clean_text(game_spec.pcgamingwiki.as_deref(), 200, "pcgamingwiki")?;
     let base_slug = slugify(&title)
         .or_else(|| slugify(folder))
         .unwrap_or_else(|| "game".into());
@@ -203,14 +303,18 @@ pub async fn import_game(
     for slug in [base_slug.clone(), format!("{base_slug}-{}", short_suffix())] {
         let timestamp = now();
         let result = sqlx::query_as::<_, Game>(&format!(
-            "INSERT INTO games (id, slug, title, library_id, folder, created_at, updated_at)
-             VALUES (?, ?, ?, ?, ?, ?, ?) RETURNING {GAME_COLUMNS}"
+            "INSERT INTO games (id, slug, title, title_is_custom, library_id, folder,
+                                pcgamingwiki_page, steam_app_id, created_at, updated_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING {GAME_COLUMNS}"
         ))
         .bind(new_id("game"))
         .bind(&slug)
         .bind(&title)
+        .bind(title_is_custom)
         .bind(library_id)
         .bind(folder)
+        .bind(&pcgamingwiki_page)
+        .bind(game_spec.steam_app_id.map(i64::from))
         .bind(timestamp)
         .bind(timestamp)
         .fetch_one(pool)
@@ -232,24 +336,37 @@ pub async fn import_game(
     ))
 }
 
-pub async fn update_game(
-    pool: &SqlitePool,
-    id: &str,
-    title: &str,
-    slug: &str,
-    description: Option<&str>,
-) -> Result<()> {
-    let title = clean_title(title)?;
-    let slug =
-        slugify(slug).ok_or_else(|| Error::bad_request("slug must contain letters or digits"))?;
-    let description = clean_description(description)?;
+/// Editable game details (admin form).
+#[derive(Debug, Default)]
+pub struct GameDetails<'a> {
+    pub title: &'a str,
+    pub slug: &'a str,
+    pub description: Option<&'a str>,
+    pub developers: Option<&'a str>,
+    pub publishers: Option<&'a str>,
+    pub genres: Option<&'a str>,
+    pub release_date: Option<&'a str>,
+}
+
+pub async fn update_game(pool: &SqlitePool, id: &str, details: &GameDetails<'_>) -> Result<()> {
+    let title = clean_title(details.title)?;
+    let slug = slugify(details.slug)
+        .ok_or_else(|| Error::bad_request("slug must contain letters or digits"))?;
 
     let result = sqlx::query(
-        "UPDATE games SET title = ?, slug = ?, description = ?, updated_at = ? WHERE id = ?",
+        "UPDATE games SET title_is_custom = (title_is_custom OR title <> ?), title = ?,
+             slug = ?, description = ?, developers = ?, publishers = ?, genres = ?,
+             release_date = ?, updated_at = ?
+         WHERE id = ?",
     )
-    .bind(title)
+    .bind(&title)
+    .bind(&title)
     .bind(slug)
-    .bind(description)
+    .bind(clean_text(details.description, 20_000, "description")?)
+    .bind(clean_text(details.developers, 500, "developers")?)
+    .bind(clean_text(details.publishers, 500, "publishers")?)
+    .bind(clean_text(details.genres, 500, "genres")?)
+    .bind(clean_text(details.release_date, 100, "release date")?)
     .bind(now())
     .bind(id)
     .execute(pool)
@@ -263,6 +380,78 @@ pub async fn update_game(
         )),
         Err(error) => Err(error.into()),
     }
+}
+
+/// Store the hints used to look a game up on PCGamingWiki / Steam.
+pub async fn set_metadata_hints(
+    pool: &SqlitePool,
+    id: &str,
+    pcgamingwiki_page: Option<&str>,
+    steam_app_id: Option<i64>,
+) -> Result<()> {
+    if steam_app_id.is_some_and(|app_id| app_id <= 0) {
+        return Err(Error::bad_request("Steam app ID must be a positive number"));
+    }
+    sqlx::query("UPDATE games SET pcgamingwiki_page = ?, steam_app_id = ? WHERE id = ?")
+        .bind(clean_text(pcgamingwiki_page, 200, "PCGamingWiki page")?)
+        .bind(steam_app_id)
+        .bind(id)
+        .execute(pool)
+        .await?;
+    Ok(())
+}
+
+pub async fn set_metadata_status(
+    pool: &SqlitePool,
+    id: &str,
+    status: &str,
+    error: Option<&str>,
+) -> Result<()> {
+    let fetched_at = matches!(status, "done" | "not_found").then(now);
+    sqlx::query(
+        "UPDATE games SET metadata_status = ?, metadata_error = ?,
+             metadata_fetched_at = COALESCE(?, metadata_fetched_at)
+         WHERE id = ?",
+    )
+    .bind(status)
+    .bind(error)
+    .bind(fetched_at)
+    .bind(id)
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
+/// Point a game's cover/banner at an asset (or clear it), deleting the old
+/// file if nothing else uses it.
+pub async fn set_game_image(
+    pool: &SqlitePool,
+    config: &Config,
+    id: &str,
+    kind: ImageKind,
+    asset: Option<&str>,
+) -> Result<()> {
+    let column = kind.column();
+    let previous: Option<Option<String>> =
+        sqlx::query_scalar(&format!("SELECT {column} FROM games WHERE id = ?"))
+            .bind(id)
+            .fetch_optional(pool)
+            .await?;
+    let Some(previous) = previous else {
+        return Err(Error::NotFound);
+    };
+    sqlx::query(&format!(
+        "UPDATE games SET {column} = ?, updated_at = ? WHERE id = ?"
+    ))
+    .bind(asset)
+    .bind(now())
+    .bind(id)
+    .execute(pool)
+    .await?;
+    if let Some(previous) = previous.filter(|name| Some(name.as_str()) != asset) {
+        crate::assets::remove_if_unused(pool, config, &previous).await?;
+    }
+    Ok(())
 }
 
 pub async fn set_game_archived(pool: &SqlitePool, id: &str, archived: bool) -> Result<()> {
@@ -282,7 +471,8 @@ pub async fn set_game_archived(pool: &SqlitePool, id: &str, archived: bool) -> R
 
 pub async fn list_versions(pool: &SqlitePool, game_id: &str) -> Result<Vec<Version>> {
     Ok(sqlx::query_as(&format!(
-        "SELECT {VERSION_COLUMNS} FROM game_versions WHERE game_id = ? ORDER BY created_at DESC, name DESC"
+        "SELECT {VERSION_COLUMNS} FROM game_versions WHERE game_id = ?
+         ORDER BY created_at DESC, name DESC"
     ))
     .bind(game_id)
     .fetch_all(pool)
@@ -320,11 +510,21 @@ pub fn validate_command(command: &str) -> Result<String> {
     Ok(command.to_string())
 }
 
+fn clean_setup(setup: Option<&str>) -> Result<Option<String>> {
+    setup
+        .filter(|command| !command.trim().is_empty())
+        .map(validate_command)
+        .transpose()
+}
+
 pub struct NewVersion<'a> {
     pub name: &'a str,
     pub platform: Platform,
+    pub channel: Channel,
     pub launch_command: &'a str,
     pub setup_command: Option<&'a str>,
+    /// Become the current version for its platform/channel once indexed.
+    pub make_current: bool,
 }
 
 /// Register a version folder. Its manifest is built in the background.
@@ -340,20 +540,19 @@ pub async fn import_version(
         return Err(Error::bad_request("that version folder does not exist"));
     }
     let launch_command = validate_command(input.launch_command)?;
-    let setup_command = input
-        .setup_command
-        .filter(|command| !command.trim().is_empty())
-        .map(validate_command)
-        .transpose()?;
+    let setup_command = clean_setup(input.setup_command)?;
 
     let result = sqlx::query_as::<_, Version>(&format!(
-        "INSERT INTO game_versions (id, game_id, name, platform, launch_command, setup_command, created_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?) RETURNING {VERSION_COLUMNS}"
+        "INSERT INTO game_versions (id, game_id, name, platform, channel, promote_when_ready,
+                                    launch_command, setup_command, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING {VERSION_COLUMNS}"
     ))
     .bind(new_id("ver"))
     .bind(&game.id)
     .bind(input.name)
     .bind(input.platform.as_str())
+    .bind(input.channel.as_str())
+    .bind(input.make_current)
     .bind(launch_command)
     .bind(setup_command)
     .bind(now())
@@ -368,11 +567,125 @@ pub async fn import_version(
     }
 }
 
+/// Edit launch/setup commands and channel. Moving a version to another
+/// channel drops its "current" status there.
+pub async fn update_version(
+    pool: &SqlitePool,
+    id: &str,
+    channel: Channel,
+    launch_command: &str,
+    setup_command: Option<&str>,
+) -> Result<()> {
+    let version = get_version(pool, id).await?;
+    let launch_command = validate_command(launch_command)?;
+    let setup_command = clean_setup(setup_command)?;
+    let channel_changed = version.channel != channel.as_str();
+
+    let mut tx = pool.begin().await?;
+    sqlx::query(
+        "UPDATE game_versions SET channel = ?, launch_command = ?, setup_command = ?,
+             is_current = CASE WHEN ? THEN 0 ELSE is_current END
+         WHERE id = ?",
+    )
+    .bind(channel.as_str())
+    .bind(launch_command)
+    .bind(setup_command)
+    .bind(channel_changed)
+    .bind(id)
+    .execute(&mut *tx)
+    .await?;
+    if channel_changed {
+        ensure_current(
+            &mut tx,
+            &version.game_id,
+            &version.platform,
+            &version.channel,
+        )
+        .await?;
+        ensure_current(
+            &mut tx,
+            &version.game_id,
+            &version.platform,
+            channel.as_str(),
+        )
+        .await?;
+    }
+    tx.commit().await?;
+    Ok(())
+}
+
 pub async fn delete_version(pool: &SqlitePool, id: &str) -> Result<()> {
+    let version = get_version(pool, id).await?;
+    let mut tx = pool.begin().await?;
     sqlx::query("DELETE FROM game_versions WHERE id = ?")
         .bind(id)
-        .execute(pool)
+        .execute(&mut *tx)
         .await?;
+    ensure_current(
+        &mut tx,
+        &version.game_id,
+        &version.platform,
+        &version.channel,
+    )
+    .await?;
+    tx.commit().await?;
+    Ok(())
+}
+
+/// Make a ready version the one clients install/update to for its
+/// platform and channel.
+pub async fn set_current_version(pool: &SqlitePool, id: &str) -> Result<()> {
+    let version = get_version(pool, id).await?;
+    if !version.is_ready() {
+        return Err(Error::bad_request(
+            "only indexed (ready) versions can be made current",
+        ));
+    }
+    let mut tx = pool.begin().await?;
+    make_current(&mut tx, &version).await?;
+    tx.commit().await?;
+    Ok(())
+}
+
+async fn make_current(conn: &mut SqliteConnection, version: &Version) -> Result<()> {
+    sqlx::query(
+        "UPDATE game_versions SET is_current = 0
+         WHERE game_id = ? AND platform = ? AND channel = ? AND is_current = 1",
+    )
+    .bind(&version.game_id)
+    .bind(&version.platform)
+    .bind(&version.channel)
+    .execute(&mut *conn)
+    .await?;
+    sqlx::query("UPDATE game_versions SET is_current = 1, promote_when_ready = 0 WHERE id = ?")
+        .bind(&version.id)
+        .execute(&mut *conn)
+        .await?;
+    Ok(())
+}
+
+/// If no version is current for this game/platform/channel, promote the
+/// newest ready one (if any).
+async fn ensure_current(
+    conn: &mut SqliteConnection,
+    game_id: &str,
+    platform: &str,
+    channel: &str,
+) -> Result<()> {
+    sqlx::query(
+        "UPDATE game_versions SET is_current = 1 WHERE id = (
+             SELECT id FROM game_versions
+             WHERE game_id = ?1 AND platform = ?2 AND channel = ?3 AND manifest_status = 'ready'
+             ORDER BY created_at DESC, name DESC LIMIT 1)
+         AND NOT EXISTS (
+             SELECT 1 FROM game_versions
+             WHERE game_id = ?1 AND platform = ?2 AND channel = ?3 AND is_current = 1)",
+    )
+    .bind(game_id)
+    .bind(platform)
+    .bind(channel)
+    .execute(&mut *conn)
+    .await?;
     Ok(())
 }
 
@@ -386,6 +699,8 @@ pub async fn mark_manifest_pending(pool: &SqlitePool, id: &str) -> Result<()> {
     Ok(())
 }
 
+/// Save a built manifest and, in the same transaction, promote the version
+/// if it asked to be (or if its platform/channel has no current version).
 pub async fn store_manifest(
     pool: &SqlitePool,
     id: &str,
@@ -393,6 +708,9 @@ pub async fn store_manifest(
 ) -> Result<()> {
     let json = serde_json::to_string(manifest)
         .map_err(|error| Error::Internal(format!("manifest serialization failed: {error}")))?;
+    let version = get_version(pool, id).await?;
+
+    let mut tx = pool.begin().await?;
     sqlx::query(
         "UPDATE game_versions SET manifest_status = 'ready', manifest_error = NULL,
              manifest_json = ?, total_size = ? WHERE id = ?",
@@ -400,8 +718,20 @@ pub async fn store_manifest(
     .bind(json)
     .bind(i64::try_from(manifest.total_size).unwrap_or(i64::MAX))
     .bind(id)
-    .execute(pool)
+    .execute(&mut *tx)
     .await?;
+    if version.promote_when_ready {
+        make_current(&mut tx, &version).await?;
+    } else {
+        ensure_current(
+            &mut tx,
+            &version.game_id,
+            &version.platform,
+            &version.channel,
+        )
+        .await?;
+    }
+    tx.commit().await?;
     Ok(())
 }
 

@@ -6,8 +6,15 @@
 {% else %}
 <ul class="grid">
   {% for game in games %}
-  <li class="card game-card">
-    <a href="/games/{{ game.slug }}"><h2>{{ game.title }}</h2></a>
+  <li class="game-card">
+    <a href="/games/{{ game.slug }}">
+      {% if game.cover_url %}
+        <img class="cover" src="{{ game.cover_url }}" alt="" loading="lazy">
+      {% else %}
+        <div class="cover cover-placeholder" aria-hidden="true">{{ game.title | truncate(length=1, end="") }}</div>
+      {% endif %}
+      <h2>{{ game.title }}</h2>
+    </a>
     <p class="tags">
       {% if game.platforms %}
         {% for platform in game.platforms | split(pat=",") %}<span class="tag">{{ platform }}</span>{% endfor %}
@@ -15,7 +22,7 @@
         <span class="muted">Not available yet</span>
       {% endif %}
     </p>
-    {% if game.playtime > 0 %}<p class="muted">Played {{ game.playtime | duration }}</p>{% endif %}
+    {% if game.playtime > 0 %}<p class="muted small">Played {{ game.playtime | duration }}</p>{% endif %}
   </li>
   {% endfor %}
 </ul>

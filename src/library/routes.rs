@@ -5,6 +5,7 @@ use rocket::{get, routes, Route, State};
 use rocket_dyn_templates::{context, Template};
 use serde::Serialize;
 
+use crate::assets;
 use crate::auth::CurrentUser;
 use crate::error::{Error, Result};
 use crate::state::AppState;
@@ -26,6 +27,7 @@ pub async fn library_page(
         .into_iter()
         .map(|item| LibraryCard {
             playtime: playtime.get(&item.game.id).copied().unwrap_or(0),
+            cover_url: item.game.cover_image.as_deref().map(assets::url),
             item,
         })
         .collect();
@@ -41,6 +43,7 @@ struct LibraryCard {
     item: super::GameListItem,
     /// Seconds this user has played.
     playtime: i64,
+    cover_url: Option<String>,
 }
 
 #[get("/games/<slug>")]
@@ -61,6 +64,15 @@ pub async fn game_page(state: &State<AppState>, user: CurrentUser, slug: &str) -
         .unwrap_or(0);
     Ok(Template::render(
         "game",
-        context! { title: &game.title, user: &user.0, game: &game, versions, playtime },
+        context! {
+            title: &game.title,
+            user: &user.0,
+            cover_url: game.cover_image.as_deref().map(assets::url),
+            banner_url: game.banner_image.as_deref().map(assets::url),
+            save_locations: game.save_locations(),
+            game: &game,
+            versions,
+            playtime,
+        },
     ))
 }

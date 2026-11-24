@@ -1,15 +1,18 @@
 //! End-to-end tests: the real Rocket app against a temp database and a temp
 //! game library. One test binary (with modules) keeps link times down.
 
+mod artwork;
 mod auth;
 mod library;
 mod pairing;
+mod scan;
+mod updates;
 
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use ferric::auth::{create_user, NewUser, User};
-use ferric::config::{Config, LibraryConfig, ServerConfig};
+use ferric::config::{Config, LibraryConfig, MetadataConfig, ScanConfig, ServerConfig};
 use rocket::http::{ContentType, Header, Status};
 use rocket::local::asynchronous::{Client, LocalResponse};
 use serde_json::{json, Value};
@@ -20,6 +23,7 @@ pub const PASSWORD: &str = "correct-horse";
 
 pub struct TestApp {
     pub client: Client,
+    config: Config,
     pub pool: SqlitePool,
     pub library: TempDir,
     _data: TempDir,
@@ -43,15 +47,23 @@ impl TestApp {
                 id: "main".into(),
                 path: library.path().to_path_buf(),
             }],
+            scan: ScanConfig {
+                interval_minutes: 0,
+                auto_import: false,
+            },
+            metadata: MetadataConfig { enabled: false },
             manifest_chunk_size: 4,
             ..defaults
         };
 
         let pool = ferric::db::connect(&config.database_path()).await.unwrap();
-        let rocket = ferric::build_rocket(config, pool.clone()).await.unwrap();
+        let rocket = ferric::build_rocket(config.clone(), pool.clone())
+            .await
+            .unwrap();
         let client = Client::tracked(rocket).await.unwrap();
         Self {
             client,
+            config,
             pool,
             library,
             _data: data,
@@ -158,6 +170,10 @@ impl TestApp {
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(&path, contents).unwrap();
         path
+    }
+
+    pub fn config(&self) -> Config {
+        self.config.clone()
     }
 
     pub fn library_path(&self) -> &Path {

@@ -149,21 +149,35 @@ pub async fn deny_pairing(pool: &SqlitePool, code: &str) -> Result<()> {
 
 /// Exchange an approved pairing request for a client token (exactly once).
 pub async fn poll_pairing(pool: &SqlitePool, poll_token: &str) -> Result<PollOutcome> {
+    let poll_hash = hash_token(poll_token);
+
+    // Claim an approved request with a write first. (Reading and then
+    // writing in one SQLite transaction can fail with SQLITE_BUSY if another
+    // connection commits in between; starting with the write avoids that.)
     let mut tx = pool.begin().await?;
-    let request: Option<(String, String, String, Option<String>)> = sqlx::query_as(
-        "SELECT id, client_name, platform, approved_by_user_id FROM client_auth_requests
-         WHERE poll_token_hash = ? AND expires_at > ?",
+    let claimed: Option<(String, String, String)> = sqlx::query_as(
+        "DELETE FROM client_auth_requests
+         WHERE poll_token_hash = ? AND expires_at > ? AND approved_by_user_id IS NOT NULL
+         RETURNING client_name, platform, approved_by_user_id",
     )
-    .bind(hash_token(poll_token))
+    .bind(&poll_hash)
     .bind(now())
     .fetch_optional(&mut *tx)
     .await?;
 
-    let Some((request_id, name, platform, approved_by)) = request else {
-        return Err(Error::NotFound);
-    };
-    let Some(user_id) = approved_by else {
-        return Ok(PollOutcome::Pending);
+    let Some((name, platform, user_id)) = claimed else {
+        tx.rollback().await?;
+        let pending: Option<i64> = sqlx::query_scalar(
+            "SELECT 1 FROM client_auth_requests WHERE poll_token_hash = ? AND expires_at > ?",
+        )
+        .bind(&poll_hash)
+        .bind(now())
+        .fetch_optional(pool)
+        .await?;
+        return match pending {
+            Some(_) => Ok(PollOutcome::Pending),
+            None => Err(Error::NotFound),
+        };
     };
 
     let token = random_token();
@@ -180,10 +194,6 @@ pub async fn poll_pairing(pool: &SqlitePool, poll_token: &str) -> Result<PollOut
     .bind(now())
     .execute(&mut *tx)
     .await?;
-    sqlx::query("DELETE FROM client_auth_requests WHERE id = ?")
-        .bind(&request_id)
-        .execute(&mut *tx)
-        .await?;
     tx.commit().await?;
 
     tracing::info!(%client_id, %name, "client paired");
