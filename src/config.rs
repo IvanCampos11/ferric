@@ -43,6 +43,9 @@ pub struct Config {
     /// Tests shrink it.
     #[serde(skip)]
     pub manifest_layout: crate::library::manifest::Layout,
+    /// Size of upload parts sent by desktop clients. Tests shrink it.
+    #[serde(skip)]
+    pub upload_part_size: u64,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -107,6 +110,7 @@ impl Default for Config {
             metadata: MetadataConfig::default(),
             libraries: Vec::new(),
             manifest_layout: crate::library::manifest::Layout::default(),
+            upload_part_size: crate::uploads::DEFAULT_PART_SIZE,
         }
     }
 }

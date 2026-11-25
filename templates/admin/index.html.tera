@@ -28,6 +28,33 @@
 </section>
 
 <section class="card">
+  <h2>Uploads</h2>
+  <p class="muted">Games can't be uploaded from the browser. To upload a game from your computer, use the
+    <strong>Ferric desktop client</strong> signed in with an admin account: it uploads in resumable pieces
+    and the version is imported and indexed automatically when it finishes.
+    You can also copy folders straight into a library folder on the server.</p>
+  {% if uploads | length > 0 %}
+  <div class="table-wrap"><table>
+    <thead><tr><th>Upload</th><th>By</th><th>Progress</th><th>Last activity</th><th></th></tr></thead>
+    <tbody>
+    {% for upload in uploads %}
+      <tr>
+        <td>{{ upload.existing_title | default(value=upload.game_title | default(value=upload.game_folder)) }}
+          <span class="muted">{{ upload.version_name }}</span>
+          {% if not upload.existing_title %}<span class="tag">new game</span>{% endif %}</td>
+        <td>{{ upload.username | default(value="deleted user") }}</td>
+        <td>{{ upload.percent }}% <span class="muted">of {{ upload.total_size | bytes }}</span></td>
+        <td>{{ upload.updated_at | datetime }}</td>
+        <td><form method="post" action="/admin/uploads/{{ upload.id }}/cancel" class="inline"><button type="submit" class="small danger">Cancel</button></form></td>
+      </tr>
+    {% endfor %}
+    </tbody>
+  </table></div>
+  <p class="muted small">Unfinished uploads are deleted after 7 days without activity.</p>
+  {% endif %}
+</section>
+
+<section class="card">
   <h2>Libraries</h2>
   {% if libraries | length == 0 %}
     <p class="muted">No libraries configured. Add a <code>[[library]]</code> section to <code>ferric.toml</code> and restart.</p>

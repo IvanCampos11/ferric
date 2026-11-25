@@ -27,6 +27,7 @@ pub fn routes() -> Vec<Route> {
         archive_game,
         unarchive_game,
         delete_game,
+        cancel_upload,
         import_version,
         update_version,
         make_current,
@@ -51,6 +52,7 @@ pub async fn dashboard(
     let games = library::list_games(&state.pool, true).await?;
     let users = auth::list_users(&state.pool).await?;
     let invites = auth::list_invites(&state.pool).await?;
+    let uploads = crate::uploads::list(&state.pool).await?;
     let last_scan = state
         .last_scan
         .read()
@@ -65,6 +67,7 @@ pub async fn dashboard(
             games,
             users,
             invites,
+            uploads,
             scan_summary: last_scan.as_ref().map(|report| report.summary()),
             last_scan,
             auto_scan: state.config.scan.auto_import && state.config.scan.interval_minutes > 0,
@@ -343,6 +346,19 @@ pub async fn delete_game(
         "Its folder was left on disk and won't be re-imported automatically."
     };
     flash_success("/admin", format!("Deleted \"{}\". {files}", game.title))
+}
+
+#[post("/admin/uploads/<id>/cancel")]
+pub async fn cancel_upload(state: &State<AppState>, _admin: AdminUser, id: &str) -> FormResult {
+    let upload = crate::uploads::get(&state.pool, id).await?;
+    crate::uploads::delete_upload(state, &upload).await?;
+    flash_success(
+        "/admin",
+        format!(
+            "Cancelled the upload of {}/{}.",
+            upload.game_folder, upload.version_name
+        ),
+    )
 }
 
 // ------------------------------------------------------------- versions

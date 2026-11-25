@@ -9,7 +9,10 @@ services:
     volumes:
       - ./ferric.toml:/etc/ferric/ferric.toml:ro
       - ferric-data:/var/lib/ferric
-      - /path/to/your/games:/games:ro   # [[library]] path = "/games"
+      # [[library]] path = "/games". Read-only is safest, but uploading from
+      # the desktop client and "delete files" need it writable: drop ":ro"
+      # and give uid 10001 (the container's user) write access to the folder.
+      - /path/to/your/games:/games:ro
 
 volumes:
   ferric-data:

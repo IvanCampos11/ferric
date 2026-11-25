@@ -9,6 +9,7 @@ mod packs;
 mod pairing;
 mod scan;
 mod updates;
+mod uploads;
 
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -67,6 +68,8 @@ impl TestApp {
             },
             metadata: MetadataConfig { enabled: false },
             manifest_layout,
+            // 3 parts for the 18-byte uploads in tests/app/uploads.rs.
+            upload_part_size: 8,
             ..defaults
         };
 

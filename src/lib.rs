@@ -11,6 +11,7 @@ pub mod library;
 pub mod metadata;
 pub mod rate_limit;
 pub mod state;
+pub mod uploads;
 pub mod util;
 pub mod web;
 
@@ -103,6 +104,7 @@ pub async fn build_rocket(config: Config, pool: SqlitePool) -> Result<Rocket<Bui
         .mount("/", admin::routes())
         .mount("/", assets::routes())
         .mount("/api/v1/client", clients::api::routes())
+        .mount("/api/v1/client", uploads::api::routes())
         .mount("/static", FileServer::from(&config.server.static_dir))
         .register("/", web::catchers()))
 }
@@ -117,12 +119,16 @@ pub async fn serve(config: Config) -> Result<()> {
     }
 
     let prune_pool = pool.clone();
+    let prune_config = config.clone();
     tokio::spawn(async move {
         let mut interval = tokio::time::interval(Duration::from_secs(3600));
         loop {
             interval.tick().await;
             if let Err(error) = auth::prune_expired(&prune_pool).await {
                 tracing::warn!(%error, "pruning expired sessions failed");
+            }
+            if let Err(error) = uploads::expire(&prune_pool, &prune_config).await {
+                tracing::warn!(%error, "cleaning up stale uploads failed");
             }
         }
     });

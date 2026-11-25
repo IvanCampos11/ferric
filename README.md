@@ -76,6 +76,16 @@ Put Ferric behind a TLS reverse proxy (Caddy, nginx, Traefik), set
     └── 1.5.78/
 ```
 
+### Uploading from the desktop client
+
+Admins can upload a game version from their own computer with the desktop
+client. It's sent in resumable, hash-checked 16 MiB parts, assembled in a
+hidden `.ferric-uploads/` folder inside the library, then moved into place
+with a `ferric.version.toml` and indexed. The web UI doesn't take uploads.
+The admin page lists uploads in progress (and can cancel them), and
+unfinished uploads are deleted after 7 days without activity. The library
+folder must be writable by Ferric for this (don't mount it read-only).
+
 ### Removing games
 
 **Archive** hides a game from players and keeps everything. **Delete** (at the

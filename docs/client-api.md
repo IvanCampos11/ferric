@@ -280,7 +280,154 @@ missing, and any pack holding a packed file that differs or is missing, delete f
 aren't in the manifest, and fix sizes and executable bits. The same routine
 works for first installs, resumes, repairs, and updates where `from` is unknown.
 
-## 4. Playtime
+## 4. Uploading (admins only)
+
+A client signed in as an **admin** can upload a game version from the user's
+computer. The browser can't: this is the only upload path besides copying
+folders onto the server. All upload endpoints return `403 forbidden` for
+non-admin users, so check `user.is_admin` from `GET /me` before showing an
+upload button.
+
+| Method | Path | Description |
+|---|---|---|
+| GET    | `/uploads/targets` | Libraries, every game and its version names |
+| POST   | `/uploads` | Start an upload (`201`) |
+| GET    | `/uploads` | Unfinished uploads |
+| GET    | `/uploads/{id}` | One upload, with the parts the server has |
+| PUT    | `/uploads/{id}/parts/{part}` | Send one part (`204`) |
+| POST   | `/uploads/{id}/finish` | Move it into the library and import it |
+| DELETE | `/uploads/{id}` | Cancel (`204`) |
+
+### How the bytes are sent
+
+Concatenate the contents of all files, in the order you listed them, into
+one logical stream (don't actually build it; just read the right ranges).
+The stream is cut into parts of `part_size` bytes (16 MiB), the last one
+shorter. Part *n* covers stream bytes `[n * part_size, min((n + 1) *
+part_size, total_size))`, which may span several small files or be a slice
+of one big file. Empty files take no bytes.
+
+This keeps a version with thousands of small files down to `total_size /
+part_size` requests, and makes resuming a matter of re-sending missing parts.
+
+### 1. Pick a target
+
+`GET /uploads/targets`:
+
+```json
+{
+  "part_size": 16777216,
+  "libraries": ["main"],
+  "games": [
+    { "id": "game_…", "title": "Celeste", "library_id": "main",
+      "folder": "Celeste", "archived": false, "versions": ["1.4.0.0-linux"] }
+  ]
+}
+```
+
+Use it to let the user choose an existing game or create a new one, and to
+warn early about a version name that's already taken.
+
+### 2. Start
+
+```json
+POST /uploads
+{
+  "game_id": "game_…",
+  "version": {
+    "name": "1.4.0.0-windows",
+    "platform": "windows",
+    "launch": "Celeste.exe",
+    "setup": null,
+    "channel": "stable",
+    "make_current": true
+  },
+  "files": [
+    { "path": "Celeste.exe", "size": 1234567, "executable": false },
+    { "path": "Content/Dialog/English.txt", "size": 4096, "executable": false }
+  ]
+}
+```
+
+* Set exactly one of `game_id` (add a version to that game) or
+  `new_game: { "folder": "Celeste", "title": "Celeste", "library_id": "main" }`.
+  `title` is optional (metadata lookups fill it in), and `library_id` is only
+  needed when `targets` lists more than one library.
+* `version.name` becomes the version folder name. Like `new_game.folder`, it
+  must be a plain folder name that doesn't start with `.`.
+* `channel` defaults to `stable` and `make_current` to `true`. `setup` is
+  optional. `launch` and `setup` follow the same rules as in the admin UI.
+* `files` lists every regular file, with `/`-separated paths relative to the
+  version folder. Skip symlinks. Don't include `ferric.version.toml`, because
+  the server writes it.
+* The body may be up to 128 MiB, which is plenty for a million files.
+
+The response (also returned by `GET /uploads/{id}`):
+
+```json
+{
+  "id": "upl_…",
+  "game_id": "game_…",
+  "library_id": "main",
+  "game_folder": "Celeste",
+  "version_name": "1.4.0.0-windows",
+  "total_size": 1238663,
+  "part_size": 16777216,
+  "part_count": 1,
+  "file_count": 2,
+  "received_parts": [],
+  "received_bytes": 0,
+  "created_at": "2026-11-25T10:00:00Z",
+  "expires_at": "2026-12-02T10:00:00Z"
+}
+```
+
+Save `id` together with the file list you sent, so you can resume after a
+restart. Errors are reported before any data is sent: `409 conflict` if the
+version already exists, another upload of it is in progress, or (with
+`new_game`) the folder is already a game; `400` for invalid names or paths.
+
+### 3. Send parts
+
+```
+PUT /uploads/{id}/parts/{part}
+X-Ferric-Part-Sha256: <sha256 hex of this part's bytes>
+Content-Type: application/octet-stream
+
+<exactly the part's bytes>
+```
+
+The server checks the length and hash before writing anything. A `400`
+means the bytes didn't match, so read and send that part again. Sending a
+part twice is harmless. Parts can be sent in any order, and sending 2–4 at
+a time is a good default.
+
+### 4. Resume
+
+After a crash or a dropped connection, `GET /uploads/{id}` and send every
+part that isn't in `received_parts`. If the local files might have changed
+since the upload started (size or modification time differ from what you
+saved), cancel and start over: the server can only check each part against
+the hash you send with it. Uploads with no new part for 7 days are deleted.
+
+### 5. Finish
+
+`POST /uploads/{id}/finish` returns:
+
+```json
+{ "game_id": "game_…", "version_id": "ver_…" }
+```
+
+The files are moved into `<library>/<game folder>/<version name>/` with a
+generated `ferric.version.toml`, and the version is imported and indexed. It
+shows up in `GET /games/{game_id}` once indexing is done (seconds to minutes,
+depending on size). `409` means parts are missing (resume) or the version
+folder appeared in the meantime.
+
+`DELETE /uploads/{id}` cancels and deletes the partial upload. Admins can
+also cancel uploads from the web admin page.
+
+## 5. Playtime
 
 ```json
 POST /playtime

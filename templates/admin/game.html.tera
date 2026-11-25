@@ -132,7 +132,7 @@
   {% if scan_error %}
     <p class="flash flash-error">Can't read the game folder: {{ scan_error }}</p>
   {% elif unimported | length == 0 %}
-    <p class="muted">No new version folders. Add one inside <code>{{ game.folder }}/</code> on disk, then reload. Tip: put a <code>ferric.version.toml</code> in it and it's imported automatically.</p>
+    <p class="muted">No new version folders. Upload one with the Ferric desktop client (signed in as an admin), or add one inside <code>{{ game.folder }}/</code> on disk and reload. Tip: put a <code>ferric.version.toml</code> in it and it's imported automatically.</p>
   {% else %}
   <form method="post" action="/admin/games/{{ game.id }}/versions" class="stack">
     <div class="two-col">
