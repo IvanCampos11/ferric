@@ -70,15 +70,32 @@
   </div>
 </section>
 
-{% if save_locations | length > 0 %}
 <section class="card">
   <h2>Save locations</h2>
-  <div class="table-wrap"><table>
-    <thead><tr><th>Platform</th><th>Path</th></tr></thead>
-    <tbody>{% for location in save_locations %}<tr><td>{{ location.platform }}</td><td><code>{{ location.path }}</code></td></tr>{% endfor %}</tbody>
-  </table></div>
+  <p class="muted">Where the game keeps its saves, used by the desktop client for cloud saves. One per line as
+    <code>platform: path</code>, with platform <code>windows</code>, <code>linux</code> or <code>macos</code> and
+    PCGamingWiki path variables, e.g. <code>windows: {appdata}/Celeste/Saves</code>.
+    {% if game.save_locations_custom %}These were set by hand, so metadata lookups won't change them. Clear the box to let them.
+    {% else %}Filled in from PCGamingWiki when available. Saving here keeps your version from then on.{% endif %}</p>
+  <form method="post" action="/admin/games/{{ game.id }}/saves" class="stack">
+    <textarea name="locations" rows="{{ save_locations | length + 2 }}" spellcheck="false"
+      placeholder="windows: {appdata}/Game/Saves&#10;linux: {xdgdatahome}/Game/Saves">{{ save_locations_text }}</textarea>
+    <button type="submit">Save locations</button>
+  </form>
 </section>
-{% endif %}
+
+<section class="card">
+  <h2>Playtime</h2>
+  {% if players | length == 0 %}
+    <p class="muted">Nobody has played this yet.</p>
+  {% else %}
+    <p>{{ play_stats.total_seconds | duration }} in total across {{ play_stats.players }} player{% if play_stats.players != 1 %}s{% endif %}{% if play_stats.last_played_at %}, last played {{ play_stats.last_played_at | datetime }}{% endif %}.</p>
+    <div class="table-wrap"><table>
+      <thead><tr><th>Player</th><th>Playtime</th><th>Sessions</th></tr></thead>
+      <tbody>{% for player in players %}<tr><td>{{ player.display_name }} <span class="muted">{{ player.username }}</span></td><td>{{ player.total_seconds | duration }}</td><td>{{ player.sessions }}</td></tr>{% endfor %}</tbody>
+    </table></div>
+  {% endif %}
+</section>
 
 <section class="card">
   <h2>Versions</h2>

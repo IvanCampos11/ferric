@@ -65,7 +65,7 @@ was disabled). Drop it and pair again.
 
 | Method | Path | Description |
 |---|---|---|
-| GET  | `/me` | The client and the signed-in user |
+| GET  | `/me` | The client, the signed-in user, and server features |
 | POST | `/sign-out` | Revoke this client's own token (`204`) |
 | GET  | `/library` | Games with at least one downloadable version |
 | GET  | `/games/{game_id}` | One game and its downloadable versions |
@@ -74,6 +74,21 @@ was disabled). Drop it and pair again.
 | GET  | `/versions/{version_id}/files/{file}/chunks/{chunk}` | Raw bytes of one chunk |
 | GET  | `/versions/{version_id}/packs/{pack}` | Several small files, concatenated |
 | POST | `/playtime` | Report a finished play session (`204`) |
+| GET  | `/playtime` | The user's playtime per game |
+| GET  | `/games/{game_id}/saves` | Cloud save snapshots for a game |
+| POST | `/games/{game_id}/saves` | Upload a save snapshot |
+| GET  | `/saves/{snapshot_id}` | Download a save snapshot (zip) |
+| DELETE | `/games/{game_id}/saves` | Delete all cloud saves for a game (`204`) |
+
+`GET /me` includes what the server supports:
+
+```json
+{
+  "client": { "id": "cli_…", "name": "Desk PC", "platform": "windows", "...": "…" },
+  "user": { "id": "usr_…", "username": "ivan", "display_name": "Ivan", "is_admin": true },
+  "server": { "version": "0.1.0", "cloud_saves": true, "max_save_snapshot_bytes": 268435456 }
+}
+```
 
 ### Library / game objects
 
@@ -93,6 +108,11 @@ was disabled). Drop it and pair again.
   "save_locations": [
     { "platform": "linux", "path": "{xdgdatahome}/Celeste/Saves/*.celeste" }
   ],
+  "playtime": {
+    "total_seconds": 54000,
+    "sessions": 12,
+    "last_played_at": "2026-11-24T20:30:00Z"
+  },
   "updated_at": "2026-11-24T18:00:00Z",
   "versions": [
     {
@@ -126,7 +146,7 @@ contents never change for a given URL, so they can be cached forever.
 
 ### Save locations
 
-Paths come from PCGamingWiki and use its
+Paths come from PCGamingWiki, or from an admin who typed them in, and use its
 [path variables](https://www.pcgamingwiki.com/wiki/Template:Path) in braces.
 The common ones are:
 
@@ -140,7 +160,10 @@ The common ones are:
 | `{osxhome}` | `~` on macOS |
 | `{uid}`, `{steam}` | Store-specific user ID or Steam folder; usually not resolvable |
 
-Paths may contain `*` wildcards. Skip any entry you can't resolve. `launch_command` and `setup_command` are
+Paths may contain `*` wildcards. Skip any entry you can't resolve. Use
+the entries for the platform of the **installed version**, not the OS: a
+Windows version running under Proton or Wine on Linux uses the `windows`
+paths, resolved inside its Wine prefix. `launch_command` and `setup_command` are
 relative to the install folder. The first word is the program path and
 the rest are arguments. The server guarantees it is a relative path that
 doesn't contain `..`.
@@ -431,7 +454,144 @@ also cancel uploads from the web admin page.
 
 ```json
 POST /playtime
-{ "game_id": "game_…", "started_at": "2026-11-24T18:00:00Z", "duration_seconds": 5400 }
+{
+  "game_id": "game_…",
+  "started_at": "2026-11-24T18:00:00Z",
+  "duration_seconds": 5400,
+  "session_id": "3f0b8c1e-6a4d-4c3e-9d2a-1b7f5e9c0a42"
+}
 ```
 
-Report once when the game exits. `duration_seconds` must be between 0 and 7 days.
+Report each session once the game exits. Generate a fresh `session_id`
+(a UUID) when the game starts, and keep it with the report until the server
+has accepted it. Sending the same `session_id` again is a no-op, so retry
+freely after timeouts. If the server can't be reached, queue reports
+locally and send them later.
+
+Rejected with `400`: `duration_seconds` outside 0 to 7 days, a session that
+ends more than 5 minutes in the future (check the device clock), a session
+that started over a year ago, or a `session_id` that isn't 1–64 letters,
+digits, `-` or `_`. A `404` means the game no longer exists, so drop the
+report.
+
+`GET /playtime` lists the user's totals, most recently played first:
+
+```json
+[
+  { "game_id": "game_…", "total_seconds": 54000, "sessions": 12,
+    "last_played_at": "2026-11-24T20:30:00Z" }
+]
+```
+
+The same `playtime` object is included in every game from `/library` and
+`/games/{id}`, with zeros and `null` for unplayed games.
+
+## 6. Cloud saves
+
+When `server.cloud_saves` is true, the client backs up a player's saves to
+the server and keeps them in sync between devices. The server stores
+snapshots: each is one zip of the save files, kept per player and game. The
+newest snapshot is **the cloud version**. Older ones (up to `keep`) are
+backups, which players can download from the game's web page.
+
+The server doesn't read the zips, so the client decides what's in them. Use
+this layout so every client can restore any snapshot:
+
+```
+ferric-save.json
+locations/0/<files under save location 0>
+locations/1/<files under save location 1>
+```
+
+```json
+{ "format": 1, "game_id": "game_…", "platform": "windows",
+  "locations": [ { "index": 0, "path": "{appdata}/Celeste/Saves" } ],
+  "created_at": "2026-11-24T20:30:00Z" }
+```
+
+`index` is the position in the game's `save_locations` filtered to
+`platform`. A path with wildcards is stored relative to the folder before
+its first wildcard part. For example, `{xdgdatahome}/Celeste/Saves/*.celeste`
+stores `Saves/0.celeste` as `locations/0/0.celeste`.
+
+### What the client keeps per game
+
+* `synced_id`: the snapshot this device last uploaded or restored (none at
+  first).
+* `synced_fingerprint`: a fingerprint of the local save files at that moment.
+  Use a hash over the sorted list of (path, size, content hash). Modification
+  times change too easily to rely on.
+
+"Local changed" means the current fingerprint differs from
+`synced_fingerprint`; with no `synced_id`, it means there are any local save
+files at all. "Cloud changed" means the cloud version's `id` isn't
+`synced_id`.
+
+### Before launching the game
+
+`GET /games/{game_id}/saves`:
+
+```json
+{
+  "cloud": { "id": "save_…", "game_id": "game_…", "parent_id": "save_…",
+             "device_name": "Steam Deck", "platform": "windows",
+             "size": 1048576, "sha256": "…", "created_at": "2026-11-24T20:30:00Z" },
+  "snapshots": [ "…newest first; the first one is `cloud`…" ],
+  "max_snapshot_bytes": 268435456,
+  "keep": 10
+}
+```
+
+| Local changed | Cloud changed | Do |
+|---|---|---|
+| no  | no  | Launch. |
+| yes | no  | Upload (below), then launch. |
+| no  | yes | Download the cloud version, restore it, set `synced_id` and `synced_fingerprint`, then launch. |
+| yes | yes | **Conflict**: ask the player (below). |
+
+A cloud version from another `platform` can't simply be restored. Show it
+in the conflict dialog with a warning, or skip syncing.
+
+### After the game exits
+
+Zip the saves. If the fingerprint is unchanged, do nothing. Otherwise:
+
+```
+POST /games/{game_id}/saves?platform=windows&parent={synced_id}
+X-Ferric-Save-Sha256: <sha256 of the zip>
+Content-Type: application/zip
+
+<zip bytes>
+```
+
+Leave `parent` out if this device never synced. Responses:
+
+* `201` with the new snapshot: set `synced_id` to its `id`, and save the
+  fingerprint.
+* `200` with the existing cloud version: it was identical, so do the same.
+* `409 conflict`: another device uploaded since `synced_id`. Ask the
+  player.
+* `400`: the hash didn't match (upload again), the body isn't a zip, or it's
+  over `max_snapshot_bytes`.
+
+If the server is unreachable, remember that an upload is pending and do it
+before the next launch.
+
+### Resolving a conflict
+
+Like Steam, let the player choose. Show both sides: the local saves' newest
+modification time and this device's name, against the cloud version's
+`created_at` and `device_name`.
+
+* **Use cloud**: back up the local save files first (for example, the last
+  3 local backups), then `GET /saves/{cloud.id}`, check
+  `X-Ferric-Save-Sha256`, restore, and set `synced_id = cloud.id`.
+* **Use local**: upload with `&force=true`, which replaces the cloud version
+  whatever it is. The previous cloud version stays in history as a backup.
+
+### Other details
+
+* Every snapshot request only sees the signed-in user's own snapshots.
+* `DELETE /games/{game_id}/saves` deletes all of the user's snapshots for a
+  game. The web game page offers the same.
+* Don't sync while the game is running.

@@ -7,6 +7,8 @@ mod delete;
 mod library;
 mod packs;
 mod pairing;
+mod playtime;
+mod saves;
 mod scan;
 mod updates;
 mod uploads;
@@ -15,7 +17,9 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use ferric::auth::{create_user, NewUser, User};
-use ferric::config::{Config, LibraryConfig, MetadataConfig, ScanConfig, ServerConfig};
+use ferric::config::{
+    Config, LibraryConfig, MetadataConfig, SavesConfig, ScanConfig, ServerConfig,
+};
 use ferric::library::manifest::Layout;
 use rocket::http::{ContentType, Header, Status};
 use rocket::local::asynchronous::{Client, LocalResponse};
@@ -37,21 +41,21 @@ impl TestApp {
     /// Tiny chunks (4 bytes) and no packing, so small test files exercise
     /// multi-chunk downloads.
     pub async fn new() -> Self {
-        Self::with_layout(Layout {
-            chunk_size: 4,
-            pack_threshold: 0,
-            pack_size: 0,
-        })
-        .await
+        Self::with_config(|_| {}).await
     }
 
     pub async fn with_layout(manifest_layout: Layout) -> Self {
+        Self::with_config(|config| config.manifest_layout = manifest_layout).await
+    }
+
+    /// Test defaults, then `adjust` for anything a test needs different.
+    pub async fn with_config(adjust: impl FnOnce(&mut Config)) -> Self {
         let data = tempfile::tempdir().unwrap();
         let library = tempfile::tempdir().unwrap();
         let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
 
         let defaults = Config::default();
-        let config = Config {
+        let mut config = Config {
             data_dir: data.path().to_path_buf(),
             server: ServerConfig {
                 templates_dir: root.join("templates"),
@@ -67,11 +71,21 @@ impl TestApp {
                 auto_import: false,
             },
             metadata: MetadataConfig { enabled: false },
-            manifest_layout,
+            manifest_layout: Layout {
+                chunk_size: 4,
+                pack_threshold: 0,
+                pack_size: 0,
+            },
+            saves: SavesConfig {
+                enabled: true,
+                max_snapshot_mib: 1,
+                keep: 3,
+            },
             // 3 parts for the 18-byte uploads in tests/app/uploads.rs.
             upload_part_size: 8,
             ..defaults
         };
+        adjust(&mut config);
 
         let pool = ferric::db::connect(&config.database_path()).await.unwrap();
         let rocket = ferric::build_rocket(config.clone(), pool.clone())

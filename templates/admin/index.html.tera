@@ -92,13 +92,15 @@
   <h2>Games</h2>
   {% if games | length == 0 %}<p class="muted">No games imported yet.</p>{% else %}
   <div class="table-wrap"><table>
-    <thead><tr><th>Title</th><th>Folder</th><th>Platforms</th><th>Metadata</th><th>Status</th></tr></thead>
+    <thead><tr><th>Title</th><th>Folder</th><th>Platforms</th><th>Played</th><th>Metadata</th><th>Status</th></tr></thead>
     <tbody>
     {% for game in games %}
       <tr>
         <td><a href="/admin/games/{{ game.id }}">{{ game.title }}</a></td>
         <td class="muted">{{ game.library_id }}/{{ game.folder }}</td>
         <td>{% if game.platforms %}{% for p in game.platforms | split(pat=",") %}<span class="tag">{{ p }}</span>{% endfor %}{% else %}<span class="muted">none ready</span>{% endif %}</td>
+        <td>{% if game.stats.players > 0 %}{{ game.stats.total_seconds | duration }}
+          <span class="muted">· {{ game.stats.players }} player{% if game.stats.players != 1 %}s{% endif %}</span>{% else %}<span class="muted">never</span>{% endif %}</td>
         <td>{% include "admin/metadata_status" %}</td>
         <td>{% if game.archived_at %}<span class="tag">archived</span>{% endif %}</td>
       </tr>

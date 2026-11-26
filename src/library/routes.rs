@@ -26,7 +26,10 @@ pub async fn library_page(
         .await?
         .into_iter()
         .map(|item| LibraryCard {
-            playtime: playtime.get(&item.game.id).copied().unwrap_or(0),
+            playtime: playtime
+                .get(&item.game.id)
+                .map(|p| p.total_seconds)
+                .unwrap_or(0),
             cover_url: item.game.cover_image.as_deref().map(assets::url),
             item,
         })
@@ -47,7 +50,12 @@ struct LibraryCard {
 }
 
 #[get("/games/<slug>")]
-pub async fn game_page(state: &State<AppState>, user: CurrentUser, slug: &str) -> Result<Template> {
+pub async fn game_page(
+    state: &State<AppState>,
+    user: CurrentUser,
+    slug: &str,
+    flash: Option<FlashMessage<'_>>,
+) -> Result<Template> {
     let game = super::get_game_by_slug(&state.pool, slug).await?;
     if game.archived_at.is_some() && !user.is_admin {
         return Err(Error::NotFound);
@@ -59,9 +67,13 @@ pub async fn game_page(state: &State<AppState>, user: CurrentUser, slug: &str) -
         .collect();
     let playtime = super::playtime_by_game(&state.pool, &user.id)
         .await?
-        .get(&game.id)
-        .copied()
-        .unwrap_or(0);
+        .remove(&game.id)
+        .unwrap_or_default();
+    let cloud_saves = if state.config.saves.enabled {
+        crate::saves::list(&state.pool, &user.id, &game.id).await?
+    } else {
+        Vec::new()
+    };
     Ok(Template::render(
         "game",
         context! {
@@ -73,6 +85,8 @@ pub async fn game_page(state: &State<AppState>, user: CurrentUser, slug: &str) -
             game: &game,
             versions,
             playtime,
+            cloud_saves,
+            flash: flash_view(flash),
         },
     ))
 }

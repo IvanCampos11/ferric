@@ -69,9 +69,9 @@ impl Channel {
     }
 }
 
-/// Where a game keeps its saves on one platform, from PCGamingWiki.
-/// `path` uses PCGamingWiki path variables such as `{localappdata}` or
-/// `{xdgdatahome}` (see docs/client-api.md).
+/// Where a game keeps its saves on one platform, from PCGamingWiki or typed
+/// in by an admin. `path` uses PCGamingWiki path variables such as
+/// `{localappdata}` or `{xdgdatahome}` (see docs/client-api.md).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SaveLocation {
     pub platform: String,
@@ -97,6 +97,8 @@ pub struct Game {
     pub cover_image: Option<String>,
     pub banner_image: Option<String>,
     pub save_locations_json: Option<String>,
+    /// An admin set the save locations; metadata lookups leave them alone.
+    pub save_locations_custom: bool,
     pub metadata_status: String,
     pub metadata_error: Option<String>,
     #[serde(with = "time::serde::rfc3339::option")]
@@ -116,6 +118,70 @@ impl Game {
             .and_then(|json| serde_json::from_str(json).ok())
             .unwrap_or_default()
     }
+}
+
+const MAX_SAVE_LOCATIONS: usize = 50;
+
+/// Parse the admin form's save locations: one `platform: path` per line.
+pub fn parse_save_locations(text: &str) -> Result<Vec<SaveLocation>> {
+    let mut locations = Vec::new();
+    for (number, line) in text.lines().enumerate() {
+        let line = line.trim();
+        if line.is_empty() {
+            continue;
+        }
+        let parsed = line.split_once(':').and_then(|(platform, path)| {
+            let platform = Platform::parse(platform)?;
+            let path = path.trim();
+            (!path.is_empty() && path.len() <= 1024 && !path.contains('\0')).then(|| SaveLocation {
+                platform: platform.as_str().to_string(),
+                path: path.to_string(),
+            })
+        });
+        match parsed {
+            Some(location) => locations.push(location),
+            None => {
+                return Err(Error::bad_request(format!(
+                    "save locations line {}: write it as \"platform: path\" with platform \
+                     windows, linux or macos",
+                    number + 1
+                )))
+            }
+        }
+    }
+    if locations.len() > MAX_SAVE_LOCATIONS {
+        return Err(Error::bad_request(format!(
+            "at most {MAX_SAVE_LOCATIONS} save locations"
+        )));
+    }
+    Ok(locations)
+}
+
+/// Set save locations by hand. An empty list clears them, and lets metadata
+/// lookups fill them in again.
+pub async fn set_save_locations(
+    pool: &SqlitePool,
+    id: &str,
+    locations: &[SaveLocation],
+) -> Result<()> {
+    let json = (!locations.is_empty())
+        .then(|| serde_json::to_string(locations))
+        .transpose()
+        .map_err(|error| Error::Internal(error.to_string()))?;
+    let done = sqlx::query(
+        "UPDATE games SET save_locations_json = ?, save_locations_custom = ?, updated_at = ?
+         WHERE id = ?",
+    )
+    .bind(&json)
+    .bind(json.is_some())
+    .bind(now())
+    .bind(id)
+    .execute(pool)
+    .await?;
+    if done.rows_affected() == 0 {
+        return Err(Error::NotFound);
+    }
+    Ok(())
 }
 
 /// A game plus the platforms it has downloadable versions for.
@@ -178,7 +244,7 @@ impl ImageKind {
 const GAME_COLUMNS: &str =
     "id, slug, title, title_is_custom, description, library_id, folder, developers, \
      publishers, genres, release_date, steam_app_id, pcgamingwiki_page, cover_image, \
-     banner_image, save_locations_json, metadata_status, metadata_error, metadata_fetched_at, \
+     banner_image, save_locations_json, save_locations_custom, metadata_status, metadata_error, metadata_fetched_at, \
      created_at, updated_at, archived_at";
 const VERSION_COLUMNS: &str = "id, game_id, name, platform, channel, is_current, \
      promote_when_ready, launch_command, setup_command, manifest_status, manifest_error, \
@@ -946,27 +1012,74 @@ pub async fn load_manifest(
 
 // ------------------------------------------------------------ playtime
 
+/// How far a client's clock may run ahead of the server's.
+const CLOCK_SKEW: time::Duration = time::Duration::minutes(5);
+/// Offline clients can report sessions this old.
+const MAX_SESSION_AGE: time::Duration = time::Duration::days(366);
+const MAX_SESSION_SECONDS: i64 = 7 * 24 * 3600;
+
+pub struct PlaySession<'a> {
+    pub game_id: &'a str,
+    pub started_at: OffsetDateTime,
+    pub duration_seconds: i64,
+    /// Random id chosen by the client; repeated reports with the same id
+    /// are only counted once.
+    pub client_session_id: Option<&'a str>,
+}
+
 pub async fn record_play_session(
     pool: &SqlitePool,
     user_id: &str,
     client_id: Option<&str>,
-    game_id: &str,
-    started_at: OffsetDateTime,
-    duration_seconds: i64,
+    session: PlaySession<'_>,
 ) -> Result<()> {
-    if !(0..=7 * 24 * 3600).contains(&duration_seconds) {
-        return Err(Error::bad_request("duration_seconds is out of range"));
+    if !(0..=MAX_SESSION_SECONDS).contains(&session.duration_seconds) {
+        return Err(Error::bad_request(
+            "duration_seconds must be between 0 and 7 days",
+        ));
     }
+    let now = now();
+    let ended_at = session.started_at + time::Duration::seconds(session.duration_seconds);
+    if ended_at > now + CLOCK_SKEW {
+        return Err(Error::bad_request(
+            "this session ends in the future; check the device's clock",
+        ));
+    }
+    if session.started_at < now - MAX_SESSION_AGE {
+        return Err(Error::bad_request(
+            "sessions older than a year can't be reported",
+        ));
+    }
+    if let Some(id) = session.client_session_id {
+        let valid = (1..=64).contains(&id.len())
+            && id
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_');
+        if !valid {
+            return Err(Error::bad_request(
+                "session_id must be 1-64 letters, digits, '-' or '_'",
+            ));
+        }
+    }
+
     let result = sqlx::query(
-        "INSERT INTO play_sessions (id, user_id, game_id, client_id, started_at, duration_seconds)
-         VALUES (?, ?, ?, ?, ?, ?)",
+        "INSERT INTO play_sessions
+             (id, user_id, game_id, client_id, started_at, duration_seconds, client_session_id)
+         VALUES (?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT DO NOTHING",
     )
     .bind(new_id("play"))
     .bind(user_id)
-    .bind(game_id)
+    .bind(session.game_id)
     .bind(client_id)
-    .bind(started_at.replace_nanosecond(0).unwrap_or(started_at))
-    .bind(duration_seconds)
+    .bind(
+        session
+            .started_at
+            .replace_nanosecond(0)
+            .unwrap_or(session.started_at),
+    )
+    .bind(session.duration_seconds)
+    .bind(session.client_session_id)
     .execute(pool)
     .await;
     match result {
@@ -978,15 +1091,98 @@ pub async fn record_play_session(
     }
 }
 
-/// Total seconds played per game for one user.
-pub async fn playtime_by_game(pool: &SqlitePool, user_id: &str) -> Result<HashMap<String, i64>> {
-    let rows: Vec<(String, i64)> = sqlx::query_as(
-        "SELECT game_id, SUM(duration_seconds) FROM play_sessions WHERE user_id = ? GROUP BY game_id",
+/// One user's playtime for one game.
+#[derive(Debug, Clone, Default, Serialize)]
+pub struct Playtime {
+    pub total_seconds: i64,
+    pub sessions: i64,
+    /// When the most recent session ended.
+    #[serde(with = "time::serde::rfc3339::option")]
+    pub last_played_at: Option<OffsetDateTime>,
+}
+
+/// Playtime per game for one user.
+pub async fn playtime_by_game(
+    pool: &SqlitePool,
+    user_id: &str,
+) -> Result<HashMap<String, Playtime>> {
+    let rows: Vec<(String, i64, i64, Option<i64>)> = sqlx::query_as(
+        "SELECT game_id, SUM(duration_seconds), COUNT(*),
+                MAX(unixepoch(started_at) + duration_seconds)
+         FROM play_sessions WHERE user_id = ? GROUP BY game_id",
     )
     .bind(user_id)
     .fetch_all(pool)
     .await?;
-    Ok(rows.into_iter().collect())
+    Ok(rows
+        .into_iter()
+        .map(|(game_id, total_seconds, sessions, last)| {
+            let last_played_at = last.and_then(|ts| OffsetDateTime::from_unix_timestamp(ts).ok());
+            (
+                game_id,
+                Playtime {
+                    total_seconds,
+                    sessions,
+                    last_played_at,
+                },
+            )
+        })
+        .collect())
+}
+
+/// Everyone's playtime for a game, for the admin page.
+#[derive(Debug, Clone, Default, Serialize)]
+pub struct GamePlayStats {
+    pub total_seconds: i64,
+    pub players: i64,
+    #[serde(with = "time::serde::rfc3339::option")]
+    pub last_played_at: Option<OffsetDateTime>,
+}
+
+pub async fn play_stats_by_game(pool: &SqlitePool) -> Result<HashMap<String, GamePlayStats>> {
+    let rows: Vec<(String, i64, i64, Option<i64>)> = sqlx::query_as(
+        "SELECT game_id, SUM(duration_seconds), COUNT(DISTINCT user_id),
+                MAX(unixepoch(started_at) + duration_seconds)
+         FROM play_sessions GROUP BY game_id",
+    )
+    .fetch_all(pool)
+    .await?;
+    Ok(rows
+        .into_iter()
+        .map(|(game_id, total_seconds, players, last)| {
+            let last_played_at = last.and_then(|ts| OffsetDateTime::from_unix_timestamp(ts).ok());
+            (
+                game_id,
+                GamePlayStats {
+                    total_seconds,
+                    players,
+                    last_played_at,
+                },
+            )
+        })
+        .collect())
+}
+
+/// Per-user totals for one game, most played first, for the admin page.
+#[derive(Debug, Clone, Serialize, FromRow)]
+pub struct PlayerStats {
+    pub username: String,
+    pub display_name: String,
+    pub total_seconds: i64,
+    pub sessions: i64,
+}
+
+pub async fn players_of_game(pool: &SqlitePool, game_id: &str) -> Result<Vec<PlayerStats>> {
+    Ok(sqlx::query_as(
+        "SELECT u.username, u.display_name, SUM(p.duration_seconds) AS total_seconds,
+                COUNT(*) AS sessions
+         FROM play_sessions p JOIN users u ON u.id = p.user_id
+         WHERE p.game_id = ?
+         GROUP BY p.user_id ORDER BY total_seconds DESC",
+    )
+    .bind(game_id)
+    .fetch_all(pool)
+    .await?)
 }
 
 #[cfg(test)]

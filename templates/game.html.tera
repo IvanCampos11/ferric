@@ -12,7 +12,8 @@
       {% if game.publishers %}<dt>Publisher</dt><dd>{{ game.publishers }}</dd>{% endif %}
       {% if game.release_date %}<dt>Released</dt><dd>{{ game.release_date }}</dd>{% endif %}
       {% if game.genres %}<dt>Genres</dt><dd>{{ game.genres }}</dd>{% endif %}
-      {% if playtime > 0 %}<dt>Your playtime</dt><dd>{{ playtime | duration }}</dd>{% endif %}
+      {% if playtime.sessions > 0 %}<dt>Your playtime</dt><dd>{{ playtime.total_seconds | duration }}</dd>{% endif %}
+      {% if playtime.last_played_at %}<dt>Last played</dt><dd>{{ playtime.last_played_at | datetime }}</dd>{% endif %}
     </dl>
     {% if user.is_admin %}<p><a href="/admin/games/{{ game.id }}">Manage this game</a></p>{% endif %}
   </div>
@@ -39,6 +40,32 @@
   </tbody>
 </table></div>
 <p class="muted">Install and play through the Ferric desktop client.</p>
+{% endif %}
+
+{% if cloud_saves | length > 0 %}
+<h2>Your cloud saves</h2>
+<div class="table-wrap"><table>
+  <thead><tr><th>Saved</th><th>Device</th><th>Platform</th><th>Size</th><th></th></tr></thead>
+  <tbody>
+  {% for snapshot in cloud_saves %}
+    <tr>
+      <td>{{ snapshot.created_at | datetime }}{% if loop.first %} <span class="tag ok">cloud version</span>{% endif %}</td>
+      <td>{{ snapshot.device_name }}</td>
+      <td><span class="tag">{{ snapshot.platform }}</span></td>
+      <td>{{ snapshot.size | bytes }}</td>
+      <td><a href="/saves/{{ snapshot.id }}/download">Download</a></td>
+    </tr>
+  {% endfor %}
+  </tbody>
+</table></div>
+<p class="muted small">The desktop client syncs these automatically. Older snapshots are kept as backups.</p>
+<details>
+  <summary>Delete my cloud saves for this game</summary>
+  <form method="post" action="/games/{{ game.slug }}/saves/delete" class="stack">
+    <label class="check"><input type="checkbox" name="confirm" value="true"> Delete all {{ cloud_saves | length }} snapshots. Saves on my devices stay.</label>
+    <button type="submit" class="danger">Delete cloud saves</button>
+  </form>
+</details>
 {% endif %}
 
 {% if save_locations | length > 0 %}

@@ -35,6 +35,7 @@ pub struct Config {
     pub auth: AuthConfig,
     pub scan: ScanConfig,
     pub metadata: MetadataConfig,
+    pub saves: SavesConfig,
     /// Game library folders. Layout: `<path>/<game folder>/<version folder>/...`
     #[serde(rename = "library")]
     pub libraries: Vec<LibraryConfig>,
@@ -92,6 +93,33 @@ pub struct MetadataConfig {
 }
 
 #[derive(Debug, Clone, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct SavesConfig {
+    /// Let desktop clients back up and sync save games to this server.
+    pub enabled: bool,
+    /// Largest save snapshot (one zip) a client may upload, in MiB.
+    pub max_snapshot_mib: u64,
+    /// Snapshots kept per player and game; older ones are deleted.
+    pub keep: u32,
+}
+
+impl Default for SavesConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            max_snapshot_mib: 256,
+            keep: 10,
+        }
+    }
+}
+
+impl SavesConfig {
+    pub fn max_snapshot_bytes(&self) -> u64 {
+        self.max_snapshot_mib.saturating_mul(1024 * 1024)
+    }
+}
+
+#[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct LibraryConfig {
     /// Stable identifier stored in the database. Don't change it once games
@@ -108,6 +136,7 @@ impl Default for Config {
             auth: AuthConfig::default(),
             scan: ScanConfig::default(),
             metadata: MetadataConfig::default(),
+            saves: SavesConfig::default(),
             libraries: Vec::new(),
             manifest_layout: crate::library::manifest::Layout::default(),
             upload_part_size: crate::uploads::DEFAULT_PART_SIZE,
@@ -216,6 +245,12 @@ impl Config {
             ));
         }
 
+        if self.saves.keep < 1 || self.saves.max_snapshot_mib < 1 {
+            return Err(ConfigError::Invalid(
+                "saves.keep and saves.max_snapshot_mib must be at least 1".into(),
+            ));
+        }
+
         let mut seen = HashSet::new();
         for library in &self.libraries {
             let valid_id = !library.id.is_empty()
@@ -246,6 +281,10 @@ impl Config {
     /// Where cover art and other images are stored.
     pub fn assets_dir(&self) -> PathBuf {
         self.data_dir.join("assets")
+    }
+
+    pub fn saves_dir(&self) -> PathBuf {
+        self.data_dir.join("saves")
     }
 
     pub fn secure_cookies(&self) -> bool {

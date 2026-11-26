@@ -10,6 +10,7 @@ pub mod error;
 pub mod library;
 pub mod metadata;
 pub mod rate_limit;
+pub mod saves;
 pub mod state;
 pub mod uploads;
 pub mod util;
@@ -105,6 +106,8 @@ pub async fn build_rocket(config: Config, pool: SqlitePool) -> Result<Rocket<Bui
         .mount("/", assets::routes())
         .mount("/api/v1/client", clients::api::routes())
         .mount("/api/v1/client", uploads::api::routes())
+        .mount("/api/v1/client", saves::api::routes())
+        .mount("/", saves::routes::routes())
         .mount("/static", FileServer::from(&config.server.static_dir))
         .register("/", web::catchers()))
 }
@@ -129,6 +132,9 @@ pub async fn serve(config: Config) -> Result<()> {
             }
             if let Err(error) = uploads::expire(&prune_pool, &prune_config).await {
                 tracing::warn!(%error, "cleaning up stale uploads failed");
+            }
+            if let Err(error) = saves::sweep(&prune_pool, &prune_config).await {
+                tracing::warn!(%error, "cleaning up save files failed");
             }
         }
     });

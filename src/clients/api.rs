@@ -8,6 +8,7 @@ use rocket::response::{self, Responder, Response};
 use rocket::serde::json::Json;
 use rocket::{get, post, routes, Route, State};
 use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
 use std::pin::Pin;
 use std::sync::Arc;
 use std::task::{Context, Poll};
@@ -36,6 +37,7 @@ pub fn routes() -> Vec<Route> {
         chunk,
         pack,
         playtime,
+        playtime_summary,
     ]
 }
 
@@ -153,11 +155,25 @@ pub struct UserDto {
 pub struct MeResponse {
     client: Client,
     user: UserDto,
+    server: ServerFeatures,
+}
+
+/// What this server supports, so clients can hide what's switched off.
+#[derive(Serialize)]
+pub struct ServerFeatures {
+    version: &'static str,
+    cloud_saves: bool,
+    max_save_snapshot_bytes: u64,
 }
 
 #[get("/me")]
-pub fn me(auth: ClientAuth) -> Json<MeResponse> {
+pub fn me(state: &State<AppState>, auth: ClientAuth) -> Json<MeResponse> {
     Json(MeResponse {
+        server: ServerFeatures {
+            version: env!("CARGO_PKG_VERSION"),
+            cloud_saves: state.config.saves.enabled,
+            max_save_snapshot_bytes: state.config.saves.max_snapshot_bytes(),
+        },
         client: auth.client,
         user: UserDto {
             id: auth.user.id,
@@ -224,12 +240,18 @@ pub struct GameDto {
     cover_url: Option<String>,
     banner_url: Option<String>,
     save_locations: Vec<SaveLocation>,
+    /// The signed-in user's playtime for this game.
+    playtime: library::Playtime,
     #[serde(with = "time::serde::rfc3339")]
     updated_at: OffsetDateTime,
     versions: Vec<VersionDto>,
 }
 
-async fn game_dto(state: &AppState, game: Game) -> Result<GameDto> {
+async fn game_dto(
+    state: &AppState,
+    game: Game,
+    playtime: &HashMap<String, library::Playtime>,
+) -> Result<GameDto> {
     let versions = library::list_versions(&state.pool, &game.id)
         .await?
         .into_iter()
@@ -237,6 +259,7 @@ async fn game_dto(state: &AppState, game: Game) -> Result<GameDto> {
         .map(VersionDto::from)
         .collect();
     Ok(GameDto {
+        playtime: playtime.get(&game.id).cloned().unwrap_or_default(),
         save_locations: game.save_locations(),
         cover_url: game.cover_image.as_deref().map(assets::url),
         banner_url: game.banner_image.as_deref().map(assets::url),
@@ -255,13 +278,11 @@ async fn game_dto(state: &AppState, game: Game) -> Result<GameDto> {
 }
 
 #[get("/library")]
-pub async fn library_list(
-    state: &State<AppState>,
-    _auth: ClientAuth,
-) -> Result<Json<Vec<GameDto>>> {
+pub async fn library_list(state: &State<AppState>, auth: ClientAuth) -> Result<Json<Vec<GameDto>>> {
+    let playtime = library::playtime_by_game(&state.pool, &auth.user.id).await?;
     let mut games = Vec::new();
     for item in library::list_games(&state.pool, false).await? {
-        let dto = game_dto(state, item.game).await?;
+        let dto = game_dto(state, item.game, &playtime).await?;
         if !dto.versions.is_empty() {
             games.push(dto);
         }
@@ -270,7 +291,7 @@ pub async fn library_list(
 }
 
 /// A game visible to clients: exists and isn't archived.
-async fn visible_game(state: &AppState, id: &str) -> Result<Game> {
+pub(crate) async fn visible_game(state: &AppState, id: &str) -> Result<Game> {
     let game = library::get_game(&state.pool, id).await?;
     if game.archived_at.is_some() {
         return Err(Error::NotFound);
@@ -281,11 +302,12 @@ async fn visible_game(state: &AppState, id: &str) -> Result<Game> {
 #[get("/games/<id>")]
 pub async fn game_detail(
     state: &State<AppState>,
-    _auth: ClientAuth,
+    auth: ClientAuth,
     id: &str,
 ) -> Result<Json<GameDto>> {
     let game = visible_game(state, id).await?;
-    Ok(Json(game_dto(state, game).await?))
+    let playtime = library::playtime_by_game(&state.pool, &auth.user.id).await?;
+    Ok(Json(game_dto(state, game, &playtime).await?))
 }
 
 /// A ready version of a visible game, with its manifest.
@@ -559,6 +581,9 @@ pub struct PlaytimeRequest {
     #[serde(with = "time::serde::rfc3339")]
     started_at: OffsetDateTime,
     duration_seconds: i64,
+    /// Random id for this session (a UUID is fine). Optional, but without it
+    /// a retried report is counted twice.
+    session_id: Option<String>,
 }
 
 #[post("/playtime", format = "json", data = "<body>")]
@@ -571,10 +596,36 @@ pub async fn playtime(
         &state.pool,
         &auth.user.id,
         Some(&auth.client.id),
-        &body.game_id,
-        body.started_at,
-        body.duration_seconds,
+        library::PlaySession {
+            game_id: &body.game_id,
+            started_at: body.started_at,
+            duration_seconds: body.duration_seconds,
+            client_session_id: body.session_id.as_deref(),
+        },
     )
     .await?;
     Ok(Status::NoContent)
+}
+
+#[derive(Serialize)]
+pub struct PlaytimeEntry {
+    game_id: String,
+    #[serde(flatten)]
+    playtime: library::Playtime,
+}
+
+/// The signed-in user's playtime for every game they've played, most
+/// recently played first.
+#[get("/playtime")]
+pub async fn playtime_summary(
+    state: &State<AppState>,
+    auth: ClientAuth,
+) -> Result<Json<Vec<PlaytimeEntry>>> {
+    let mut entries: Vec<PlaytimeEntry> = library::playtime_by_game(&state.pool, &auth.user.id)
+        .await?
+        .into_iter()
+        .map(|(game_id, playtime)| PlaytimeEntry { game_id, playtime })
+        .collect();
+    entries.sort_by_key(|entry| std::cmp::Reverse(entry.playtime.last_played_at));
+    Ok(Json(entries))
 }

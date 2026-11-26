@@ -28,7 +28,12 @@ with a pairing code and downloads games in verified, resumable chunks.
   short code (`K7QF-M2XA`) in their browser, and the client can be revoked
   any time.
 - **Invite-only accounts.** Admins hand out single-use invite links.
-- **Playtime tracking** reported by clients.
+- **Playtime tracking** reported by clients, with totals and last played for
+  players, and per-game and per-player stats for admins.
+- **Cloud saves.** Clients back up save games after playing and sync them
+  between devices. On a conflict the player picks the local or the cloud
+  copy, like Steam. Older snapshots are kept as backups. Save locations come
+  from PCGamingWiki, or admins type them in.
 - **One binary + SQLite.** No external database or services. Back up with
   `ferric backup`.
 
@@ -214,7 +219,6 @@ Tests run them against a real temporary SQLite database.
 
 - Desktop client (Tauri), the main missing piece
 - Collections and per-user library visibility
-- Cloud saves (save locations are already collected per game)
 - OIDC / SSO login
 
 ## License

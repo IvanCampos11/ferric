@@ -250,7 +250,8 @@ pub async fn apply(
     fetched: Fetched,
     overwrite: bool,
 ) -> Result<()> {
-    let save_locations_json = if !fetched.save_locations.is_empty()
+    let save_locations_json = if !game.save_locations_custom
+        && !fetched.save_locations.is_empty()
         && (overwrite || game.save_locations_json.is_none())
     {
         serde_json::to_string(&fetched.save_locations).ok()

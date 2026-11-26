@@ -28,6 +28,7 @@ pub fn routes() -> Vec<Route> {
         unarchive_game,
         delete_game,
         cancel_upload,
+        update_save_locations,
         import_version,
         update_version,
         make_current,
@@ -49,7 +50,15 @@ pub async fn dashboard(
     flash: Option<FlashMessage<'_>>,
 ) -> Result<Template> {
     let libraries = scan::scan_libraries(&state.pool, &state.config).await?;
-    let games = library::list_games(&state.pool, true).await?;
+    let play_stats = library::play_stats_by_game(&state.pool).await?;
+    let games: Vec<AdminGameRow> = library::list_games(&state.pool, true)
+        .await?
+        .into_iter()
+        .map(|item| AdminGameRow {
+            stats: play_stats.get(&item.game.id).cloned().unwrap_or_default(),
+            item,
+        })
+        .collect();
     let users = auth::list_users(&state.pool).await?;
     let invites = auth::list_invites(&state.pool).await?;
     let uploads = crate::uploads::list(&state.pool).await?;
@@ -76,6 +85,13 @@ pub async fn dashboard(
             flash: flash_view(flash),
         },
     ))
+}
+
+#[derive(serde::Serialize)]
+struct AdminGameRow {
+    #[serde(flatten)]
+    item: library::GameListItem,
+    stats: library::GamePlayStats,
 }
 
 #[post("/admin/scan")]
@@ -137,9 +153,22 @@ pub async fn game_page(
         };
     let platforms: Vec<&str> = Platform::ALL.iter().map(|p| p.as_str()).collect();
     let channels: Vec<&str> = Channel::ALL.iter().map(|c| c.as_str()).collect();
+    let players = library::players_of_game(&state.pool, id).await?;
+    let play_stats = library::play_stats_by_game(&state.pool)
+        .await?
+        .remove(id)
+        .unwrap_or_default();
+    let save_locations_text: String = game
+        .save_locations()
+        .iter()
+        .map(|location| format!("{}: {}\n", location.platform, location.path))
+        .collect();
     Ok(Template::render(
         "admin/game",
         context! {
+            players,
+            play_stats,
+            save_locations_text,
             title: &game.title,
             user: &admin.0,
             save_locations: game.save_locations(),
@@ -358,6 +387,34 @@ pub async fn cancel_upload(state: &State<AppState>, _admin: AdminUser, id: &str)
             "Cancelled the upload of {}/{}.",
             upload.game_folder, upload.version_name
         ),
+    )
+}
+
+#[derive(FromForm)]
+pub struct SaveLocationsForm {
+    locations: String,
+}
+
+#[post("/admin/games/<id>/saves", data = "<form>")]
+pub async fn update_save_locations(
+    state: &State<AppState>,
+    _admin: AdminUser,
+    id: &str,
+    form: Form<SaveLocationsForm>,
+) -> FormResult {
+    let back = uri!(game_page(id = id)).to_string();
+    let locations = match library::parse_save_locations(&form.locations) {
+        Ok(locations) => locations,
+        Err(error) => return flash_error(back, error),
+    };
+    library::set_save_locations(&state.pool, id, &locations).await?;
+    flash_success(
+        back,
+        if locations.is_empty() {
+            "Save locations cleared. The next metadata fetch can fill them in."
+        } else {
+            "Save locations saved. Metadata lookups won't change them."
+        },
     )
 }
 

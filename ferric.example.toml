@@ -30,6 +30,15 @@ auto_import = true
 # Steam store (both free, no API key). This sends game titles to those sites.
 enabled = true
 
+[saves]
+# Cloud saves: desktop clients upload each player's saves after playing and
+# sync them between devices. Stored under <data_dir>/saves.
+enabled = true
+# Largest single snapshot (one zip of a game's saves), in MiB.
+max_snapshot_mib = 256
+# Snapshots kept per player and game; older ones are deleted.
+keep = 10
+
 # Game libraries. Layout on disk:
 #   <path>/<Game folder>/<Version folder>/...game files...
 # Ferric only reads these folders; mount them read-only if you can.
