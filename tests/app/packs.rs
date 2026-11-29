@@ -93,6 +93,9 @@ async fn packs_download_update_and_detect_changes() {
         .await;
     let game_id = location(&response)
         .trim_start_matches("/admin/games/")
+        .split('?')
+        .next()
+        .unwrap()
         .to_string();
     let v1 = import(&app, &game_id, "v1").await;
     let v2 = import(&app, &game_id, "v2").await;

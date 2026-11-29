@@ -276,7 +276,7 @@ async fn upload_a_new_game_and_install_it() {
     assert_eq!(status, Status::Conflict, "a blob is still missing");
 
     // Admins see it in progress; a scan meanwhile imports nothing.
-    let (_, dashboard) = app.get_text("/admin").await;
+    let (_, dashboard) = app.get_text("/admin/uploads").await;
     assert!(dashboard.contains("desktop client") && dashboard.contains("Uploaded Game"));
     app.post_form("/admin/scan", &[]).await;
     assert!(ferric::library::list_games(&app.pool, true)
@@ -325,7 +325,7 @@ async fn upload_a_new_game_and_install_it() {
 
     // Scans don't trip over a game without a folder.
     app.post_form("/admin/scan", &[]).await;
-    let report = app.get_text("/admin").await.1;
+    let report = app.get_text("/admin/libraries").await.1;
     assert!(!report.contains("No such file"), "{report}");
     let (_, admin_game) = app.get_text(&format!("/admin/games/{game_id}")).await;
     assert!(admin_game.contains("in storage library-main"));
@@ -479,7 +479,7 @@ async fn validation_permissions_cancelling_and_expiry() {
     let response = app
         .post_form(&format!("/admin/uploads/{id}/cancel"), &[])
         .await;
-    assert_eq!(super::location(&response), "/admin");
+    assert_eq!(super::location(&response), "/admin/uploads");
 
     // Idle uploads expire; staging folders of the old protocol go too.
     let (_, idle) = create(&app, &token, new_game("Idle", "1.0", &manifest)).await;

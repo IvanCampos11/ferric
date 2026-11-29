@@ -85,11 +85,18 @@ async fn sessions_are_counted_once_and_summarised() {
     // Web: the player's game page and the admin pages.
     let (_, page) = app.get_text("/games/game").await;
     assert!(page.contains("Your playtime") && page.contains("Last played"));
-    let (_, admin) = app.get_text("/admin").await;
+    let (_, admin) = app.get_text("/admin/games").await;
     assert!(admin.contains("1 player"), "{admin}");
-    let (_, admin_game) = app.get_text(&format!("/admin/games/{game_id}")).await;
-    assert!(admin_game.contains("across 1 player"));
-    assert!(admin_game.contains("<td>2</td>"), "sessions column");
+    let (_, overview) = app.get_text("/admin").await;
+    assert!(overview.contains("1h 10m in total"), "{overview}");
+    let (_, admin_game) = app
+        .get_text(&format!("/admin/games/{game_id}?tab=players"))
+        .await;
+    assert!(admin_game.contains("1h 10m in total"));
+    assert!(
+        admin_game.contains(r#"<td class="num">2</td>"#),
+        "sessions column"
+    );
 }
 
 #[rocket::async_test]
@@ -150,7 +157,10 @@ async fn admins_edit_save_locations_and_metadata_leaves_them() {
     let response = app
         .post_form(&uri, &[("locations", "amiga: {home}/saves\n")])
         .await;
-    assert_eq!(location(&response), format!("/admin/games/{game_id}"));
+    assert_eq!(
+        location(&response),
+        format!("/admin/games/{game_id}?tab=saves")
+    );
     assert!(ferric::library::get_game(&app.pool, &game_id)
         .await
         .unwrap()

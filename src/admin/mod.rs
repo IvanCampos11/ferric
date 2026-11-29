@@ -1,0 +1,60 @@
+//! Admin pages, one module per section of the sidebar.
+//!
+//! * `overview`: totals, what needs attention, recent activity
+//! * `games` and `versions`: the game list and each game's tabs
+//! * `libraries`: folders to import and scans
+//! * `uploads`: uploads in progress from desktop clients
+//! * `users`: accounts and invites
+//! * `storage`: stores and backups
+
+mod games;
+mod libraries;
+mod overview;
+mod storage;
+mod uploads;
+mod users;
+mod versions;
+
+use rocket::{routes, Route};
+
+pub fn routes() -> Vec<Route> {
+    routes![
+        overview::overview,
+        games::games_page,
+        games::import_game,
+        games::game_page,
+        games::update_game,
+        games::fetch_metadata,
+        games::upload_images,
+        games::remove_image,
+        games::archive_game,
+        games::unarchive_game,
+        games::delete_game,
+        games::update_save_locations,
+        versions::import_version,
+        versions::update_version,
+        versions::make_current,
+        versions::rescan_version,
+        versions::free_version_folder,
+        versions::retry_copy,
+        versions::delete_version,
+        libraries::libraries_page,
+        libraries::scan_now,
+        uploads::uploads_page,
+        uploads::cancel_upload,
+        users::users_page,
+        users::create_invite,
+        users::delete_invite,
+        users::disable_user,
+        users::enable_user,
+        users::promote_user,
+        users::demote_user,
+        storage::storage_page,
+        storage::backup_now,
+    ]
+}
+
+/// A game's admin page, on one of its tabs.
+pub fn game_url(game_id: &str, tab: &str) -> String {
+    format!("/admin/games/{game_id}?tab={tab}")
+}

@@ -303,7 +303,7 @@ The code is organised by feature, and each module owns its SQL, logic and routes
 | `src/saves/` | Cloud saves: snapshots, conflicts, the client and web endpoints |
 | `src/uploads/` | Uploading versions from the desktop client |
 | `src/clients/` | Device pairing and the client JSON API |
-| `src/admin.rs` | Admin pages |
+| `src/admin/` | Admin pages, one file per sidebar section (overview, games, versions, libraries, uploads, users, storage) |
 | `src/web.rs` | Flash messages, cookies, catchers, security headers |
 | `templates/` | Tera templates (`base.html.tera` is the layout) |
 | `static/` | CSS and other static assets |

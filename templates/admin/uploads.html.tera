@@ -1,0 +1,37 @@
+{% extends "admin/layout" %}
+{% block admin %}
+<div class="page-head">
+  <div>
+    <h1>Uploads</h1>
+    <p class="subtitle">Versions being uploaded from the Ferric desktop client.</p>
+  </div>
+</div>
+
+<section class="panel">
+  {% if uploads | length == 0 %}
+    <div class="empty">
+      <strong>No uploads in progress</strong>
+      <p>Games can't be uploaded from the browser. Use the <strong>Ferric desktop client</strong> signed in with an admin account: it sends only the parts the server doesn't have yet, can resume, and the version is ready the moment it finishes. You can also copy folders straight into a library.</p>
+    </div>
+  {% else %}
+  <div class="table-wrap"><table>
+    <thead><tr><th>Upload</th><th>By</th><th>Progress</th><th>Last activity</th><th></th></tr></thead>
+    <tbody>
+    {% for upload in uploads %}
+      <tr>
+        <td><strong>{{ upload.existing_title | default(value=upload.game_title | default(value=upload.game_folder)) }}</strong>
+          <span class="muted">{{ upload.version_name }}</span>
+          {% if not upload.existing_title %}<span class="badge info plain">new game</span>{% endif %}</td>
+        <td>{{ upload.username | default(value="deleted user") }}</td>
+        <td><progress value="{{ upload.total_size - upload.missing_bytes }}" max="{{ upload.total_size }}"></progress>
+          <span class="muted small">{% if upload.missing_bytes > 0 %}{{ upload.missing_bytes | bytes }} to go{% else %}all received{% endif %} of {{ upload.total_size | bytes }}</span></td>
+        <td class="nowrap">{{ upload.updated_at | datetime }} UTC</td>
+        <td class="actions"><form method="post" action="/admin/uploads/{{ upload.id }}/cancel"><button type="submit" class="small danger">Cancel</button></form></td>
+      </tr>
+    {% endfor %}
+    </tbody>
+  </table></div>
+  <div class="panel-foot">Unfinished uploads are deleted after {{ expire_days }} days without activity.</div>
+  {% endif %}
+</section>
+{% endblock admin %}

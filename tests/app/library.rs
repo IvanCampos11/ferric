@@ -12,7 +12,7 @@ async fn import_sample(app: &TestApp) -> (String, String) {
     app.write_file("My Game/v1.0/bin/game", GAME_BYTES);
     app.write_file("My Game/v1.0/readme.txt", b"hi");
 
-    let (status, admin_page) = app.get_text("/admin").await;
+    let (status, admin_page) = app.get_text("/admin/libraries").await;
     assert_eq!(status, Status::Ok);
     assert!(admin_page.contains("My Game"));
 
@@ -28,7 +28,12 @@ async fn import_sample(app: &TestApp) -> (String, String) {
         .await;
     let game_page = location(&response);
     assert!(game_page.starts_with("/admin/games/game_"), "{game_page}");
-    let game_id = game_page.trim_start_matches("/admin/games/").to_string();
+    let game_id = game_page
+        .trim_start_matches("/admin/games/")
+        .split('?')
+        .next()
+        .unwrap()
+        .to_string();
 
     let (_, page) = app.get_text(&game_page).await;
     assert!(
@@ -184,7 +189,7 @@ async fn rejects_paths_outside_the_library() {
             .await;
         assert_eq!(
             location(&response),
-            "/admin",
+            "/admin/libraries",
             "folder {folder:?} should be refused"
         );
     }
@@ -194,7 +199,7 @@ async fn rejects_paths_outside_the_library() {
             &[("library_id", "other"), ("folder", "Real"), ("title", "t")],
         )
         .await;
-    assert_eq!(location(&response), "/admin");
+    assert_eq!(location(&response), "/admin/libraries");
     assert!(ferric::library::list_games(&app.pool, true)
         .await
         .unwrap()
@@ -223,7 +228,11 @@ async fn rejects_paths_outside_the_library() {
         )
         .await;
     }
-    let game_id = game_page.trim_start_matches("/admin/games/");
+    let game_id = game_page
+        .trim_start_matches("/admin/games/")
+        .split('?')
+        .next()
+        .unwrap();
     assert!(ferric::library::list_versions(&app.pool, game_id)
         .await
         .unwrap()
@@ -240,7 +249,7 @@ async fn symlinked_folders_are_ignored() {
     std::fs::create_dir(outside.path().join("v1")).unwrap();
     std::os::unix::fs::symlink(outside.path(), app.library_path().join("Sneaky")).unwrap();
 
-    let (_, page) = app.get_text("/admin").await;
+    let (_, page) = app.get_text("/admin/libraries").await;
     assert!(!page.contains("Sneaky"));
     let response = app
         .post_form(
@@ -248,7 +257,7 @@ async fn symlinked_folders_are_ignored() {
             &[("library_id", "main"), ("folder", "Sneaky"), ("title", "x")],
         )
         .await;
-    assert_eq!(location(&response), "/admin");
+    assert_eq!(location(&response), "/admin/libraries");
 }
 
 #[rocket::async_test]

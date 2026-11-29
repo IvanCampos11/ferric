@@ -151,7 +151,7 @@ async fn admins_can_promote_and_demote_others_but_not_themselves() {
     let response = app
         .post_form(&format!("/admin/users/{}/demote", admin.id), &[])
         .await;
-    assert_eq!(location(&response), "/admin");
+    assert_eq!(location(&response), "/admin/users");
     let still = ferric::auth::find_user(&app.pool, &admin.id)
         .await
         .unwrap()

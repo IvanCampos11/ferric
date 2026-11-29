@@ -1,0 +1,57 @@
+{% extends "admin/layout" %}
+{% block admin %}
+<div class="page-head">
+  <div>
+    <h1>Games</h1>
+    <p class="subtitle">{{ active_count }} active{% if archived_count > 0 %} · {{ archived_count }} archived{% endif %}</p>
+  </div>
+  <a class="button secondary" href="/admin/libraries">Import from a library</a>
+</div>
+
+<section class="panel">
+  <div class="toolbar">
+    <nav class="segmented" aria-label="Filter">
+      <a href="/admin/games?show=active{% if q %}&q={{ q | urlencode }}{% endif %}" class="{% if show == 'active' %}active{% endif %}">Active <span class="n">{{ active_count }}</span></a>
+      <a href="/admin/games?show=archived{% if q %}&q={{ q | urlencode }}{% endif %}" class="{% if show == 'archived' %}active{% endif %}">Archived <span class="n">{{ archived_count }}</span></a>
+      <a href="/admin/games?show=attention{% if q %}&q={{ q | urlencode }}{% endif %}" class="{% if show == 'attention' %}active{% endif %}">Needs attention</a>
+      <a href="/admin/games?show=all{% if q %}&q={{ q | urlencode }}{% endif %}" class="{% if show == 'all' %}active{% endif %}">All <span class="n">{{ total_count }}</span></a>
+    </nav>
+    <form method="get" action="/admin/games" role="search">
+      <input type="hidden" name="show" value="{{ show }}">
+      <input type="search" name="q" value="{{ q }}" placeholder="Search by title or folder" aria-label="Search games">
+      <button type="submit" class="secondary">Search</button>
+    </form>
+  </div>
+
+  {% if games | length == 0 %}
+    <div class="empty">
+      {% if q %}<strong>No games match “{{ q }}”</strong><p><a href="/admin/games?show={{ show }}">Clear the search</a></p>
+      {% elif total_count == 0 %}<strong>No games yet</strong>
+        <p>Put a game folder in a library and import it, or upload one from the Ferric desktop client.</p>
+        <a class="button" href="/admin/libraries">Go to libraries</a>
+      {% else %}<strong>Nothing here</strong><p>No games match this filter.</p>{% endif %}
+    </div>
+  {% else %}
+  <div class="table-wrap"><table>
+    <thead><tr><th>Game</th><th>Platforms</th><th class="num">Versions</th><th>Played</th><th>Metadata</th><th>Status</th></tr></thead>
+    <tbody>
+    {% for game in games %}
+      <tr>
+        <td>
+          <div class="cell-title">
+            {% if game.cover_url %}<img class="thumb" src="{{ game.cover_url }}" alt="" loading="lazy">{% else %}<span class="thumb placeholder" aria-hidden="true">{{ game.title | truncate(length=1, end="") }}</span>{% endif %}
+            <div><a href="/admin/games/{{ game.id }}">{{ game.title }}</a><span class="muted small">{{ game.library_id }}/{{ game.folder }}</span></div>
+          </div>
+        </td>
+        <td>{% if game.platforms %}<span class="tags">{% for p in game.platforms | split(pat=",") %}<span class="tag">{{ p }}</span>{% endfor %}</span>{% else %}<span class="badge warn">nothing ready</span>{% endif %}</td>
+        <td class="num">{{ game.versions }}</td>
+        <td>{% if game.stats.players > 0 %}{{ game.stats.total_seconds | duration }} <span class="muted small">· {{ game.stats.players }} player{% if game.stats.players != 1 %}s{% endif %}</span>{% else %}<span class="faint">never</span>{% endif %}</td>
+        <td>{% include "admin/metadata_status" %}</td>
+        <td>{% if game.archived_at %}<span class="badge">archived</span>{% else %}<span class="badge ok">visible</span>{% endif %}</td>
+      </tr>
+    {% endfor %}
+    </tbody>
+  </table></div>
+  {% endif %}
+</section>
+{% endblock admin %}

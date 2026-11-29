@@ -1,0 +1,80 @@
+{% extends "admin/layout" %}
+{% block admin %}
+<div class="page-head">
+  <div>
+    <h1>Users</h1>
+    <p class="subtitle">{{ users | length }} account{% if users | length != 1 %}s{% endif %}. New people join with an invite link.</p>
+  </div>
+</div>
+
+{% if new_invite %}
+<section class="panel">
+  <div class="panel-head">
+    <div><h2>New {% if new_invite.is_admin %}admin {% endif %}invite</h2><p class="muted small">Copy it now: for safety it's only shown once. It works for one account and expires in {{ invite_ttl_days }} days.</p></div>
+    <span class="badge ok">created</span>
+  </div>
+  <div class="panel-body">
+    <div class="secret"><input value="{{ new_invite.url }}" readonly aria-label="Invite link"></div>
+  </div>
+</section>
+{% endif %}
+
+<section class="panel">
+  <div class="panel-head"><h2>Accounts</h2></div>
+  <div class="table-wrap"><table>
+    <thead><tr><th>User</th><th>Role</th><th class="num">Devices</th><th>Joined</th><th></th></tr></thead>
+    <tbody>
+    {% for u in users %}
+      <tr>
+        <td><strong>{{ u.display_name }}</strong> <span class="muted small">{{ u.username }}</span>{% if u.id == user.id %} <span class="badge plain">you</span>{% endif %}</td>
+        <td>{% if u.disabled_at %}<span class="badge bad">disabled</span>{% elif u.is_admin %}<span class="badge info">admin</span>{% else %}<span class="badge">member</span>{% endif %}</td>
+        <td class="num">{{ u.devices }}</td>
+        <td class="nowrap">{{ u.created_at | datetime }}</td>
+        <td class="actions">
+          {% if u.id != user.id %}
+            {% if u.is_admin %}
+            <form method="post" action="/admin/users/{{ u.id }}/demote"><button type="submit" class="small secondary">Make member</button></form>
+            {% else %}
+            <form method="post" action="/admin/users/{{ u.id }}/promote"><button type="submit" class="small secondary">Make admin</button></form>
+            {% endif %}
+            {% if u.disabled_at %}
+            <form method="post" action="/admin/users/{{ u.id }}/enable"><button type="submit" class="small secondary">Enable</button></form>
+            {% else %}
+            <form method="post" action="/admin/users/{{ u.id }}/disable"><button type="submit" class="small danger" title="Signs them out everywhere and revokes their devices">Disable</button></form>
+            {% endif %}
+          {% endif %}
+        </td>
+      </tr>
+    {% endfor %}
+    </tbody>
+  </table></div>
+</section>
+
+<section class="panel">
+  <div class="panel-head">
+    <div><h2>Invites</h2><p class="muted small">{{ open_invites }} open. Links expire after {{ invite_ttl_days }} days and work once.</p></div>
+    <form method="post" action="/admin/invites" class="row">
+      <label class="check"><input type="checkbox" name="is_admin" value="true"> Admin account</label>
+      <button type="submit">Create invite link</button>
+    </form>
+  </div>
+  {% if invites | length == 0 %}
+    <div class="empty"><p>No invites yet.</p></div>
+  {% else %}
+  <div class="table-wrap"><table>
+    <thead><tr><th>Created</th><th>Expires</th><th>Role</th><th>Status</th><th></th></tr></thead>
+    <tbody>
+    {% for invite in invites %}
+      <tr>
+        <td class="nowrap">{{ invite.created_at | datetime }}</td>
+        <td class="nowrap">{{ invite.expires_at | datetime }}</td>
+        <td>{% if invite.is_admin %}admin{% else %}member{% endif %}</td>
+        <td>{% if invite.used_at %}<span class="badge ok">used by {{ invite.used_by_username | default(value="deleted user") }}</span>{% else %}<span class="badge info">open</span>{% endif %}</td>
+        <td class="actions">{% if not invite.used_at %}<form method="post" action="/admin/invites/{{ invite.id }}/delete"><button type="submit" class="small danger">Revoke</button></form>{% endif %}</td>
+      </tr>
+    {% endfor %}
+    </tbody>
+  </table></div>
+  {% endif %}
+</section>
+{% endblock admin %}

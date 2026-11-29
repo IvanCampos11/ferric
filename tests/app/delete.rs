@@ -23,7 +23,7 @@ fn describe(app: &TestApp, folder: &str, versions: &[&str]) {
 
 async fn scan(app: &TestApp) {
     let response = app.post_form("/admin/scan", &[]).await;
-    assert_eq!(location(&response), "/admin");
+    assert_eq!(location(&response), "/admin/libraries");
 }
 
 async fn games(app: &TestApp) -> Vec<library::Game> {
@@ -74,11 +74,14 @@ async fn deleting_a_game_keeps_files_and_stops_auto_import() {
     // The slug must be typed to confirm.
     let uri = format!("/admin/games/{}/delete", game.id);
     let response = app.post_form(&uri, &[("confirm", "nope")]).await;
-    assert_eq!(location(&response), format!("/admin/games/{}", game.id));
+    assert_eq!(
+        location(&response),
+        format!("/admin/games/{}?tab=settings", game.id)
+    );
     assert_eq!(games(&app).await.len(), 1);
 
     let response = app.post_form(&uri, &[("confirm", &game.slug)]).await;
-    assert_eq!(location(&response), "/admin");
+    assert_eq!(location(&response), "/admin/games");
     assert!(games(&app).await.is_empty());
     assert!(!cover_path.exists(), "unused artwork is removed");
     assert!(app.library_path().join("Doomed/v1/game").exists());
@@ -88,8 +91,8 @@ async fn deleting_a_game_keeps_files_and_stops_auto_import() {
     // Auto-import leaves it alone, and the dashboard says why.
     scan(&app).await;
     assert!(games(&app).await.is_empty());
-    let (_, dashboard) = app.get_text("/admin").await;
-    assert!(dashboard.contains("Doomed") && dashboard.contains(">deleted</span>"));
+    let (_, libraries) = app.get_text("/admin/libraries").await;
+    assert!(libraries.contains("Doomed") && libraries.contains("deleted earlier</span>"));
 
     // Importing by hand brings it back, with all its versions.
     let response = app
@@ -102,8 +105,8 @@ async fn deleting_a_game_keeps_files_and_stops_auto_import() {
     scan(&app).await;
     let game = games(&app).await.remove(0);
     assert_eq!(version_names(&app, &game.id).await, vec!["v1", "v2"]);
-    let (_, dashboard) = app.get_text("/admin").await;
-    assert!(!dashboard.contains(">deleted</span>"));
+    let (_, libraries) = app.get_text("/admin/libraries").await;
+    assert!(!libraries.contains("deleted earlier</span>"));
 }
 
 #[rocket::async_test]
@@ -126,7 +129,7 @@ async fn deleting_a_game_with_its_files() {
             &[("confirm", &gone.slug), ("delete_files", "true")],
         )
         .await;
-    assert_eq!(location(&response), "/admin");
+    assert_eq!(location(&response), "/admin/games");
     assert!(!app.library_path().join("Gone").exists());
     assert!(app.library_path().join("Stays/v1/game").exists());
     let titles: Vec<String> = games(&app).await.into_iter().map(|g| g.title).collect();

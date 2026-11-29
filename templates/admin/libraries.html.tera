@@ -1,0 +1,74 @@
+{% extends "admin/layout" %}
+{% block admin %}
+<div class="page-head">
+  <div>
+    <h1>Libraries</h1>
+    <p class="subtitle">
+      {% if auto_scan %}Folders with a <code>ferric.version.toml</code> or <code>ferric.game.toml</code> are imported automatically every {{ scan_interval }} minutes.
+      {% else %}Automatic import is off; <strong>Scan now</strong> imports folders that describe themselves.{% endif %}
+    </p>
+  </div>
+  <form method="post" action="/admin/scan" class="inline"><button type="submit">Scan now</button></form>
+</div>
+
+{% if libraries | length == 0 %}
+<section class="panel"><div class="empty"><strong>No libraries configured</strong><p>Add a <code>[[library]]</code> section to <code>ferric.toml</code> and restart Ferric.</p></div></section>
+{% endif %}
+
+{% for library in libraries %}
+<section class="panel">
+  <div class="panel-head">
+    <div>
+      <h2>{{ library.id }}</h2>
+      <p class="muted small"><code>{{ library.path }}</code> · {{ library.games }} game{% if library.games != 1 %}s{% endif %}</p>
+    </div>
+    {% if library.storage %}<span class="badge info">files in storage {{ library.storage }}</span>{% else %}<span class="badge plain">served from folders</span>{% endif %}
+  </div>
+  {% if library.error %}
+    <div class="panel-body"><div class="flash flash-error">Can't read this folder: {{ library.error }}</div></div>
+  {% elif library.unimported | length == 0 %}
+    <div class="empty"><p>Every folder in this library is imported.</p></div>
+  {% else %}
+  <div class="table-wrap"><table>
+    <thead><tr><th>Folder waiting to be imported</th><th>Import as</th></tr></thead>
+    <tbody>
+    {% for folder in library.unimported %}
+      <tr>
+        <td><strong>{{ folder }}</strong>{% if folder in library.ignored %} <span class="badge" title="Deleted from Ferric earlier. Auto-import skips it.">deleted earlier</span>{% endif %}</td>
+        <td>
+          <form method="post" action="/admin/games/import" class="row">
+            <input type="hidden" name="library_id" value="{{ library.id }}">
+            <input type="hidden" name="folder" value="{{ folder }}">
+            <input name="title" value="{{ folder }}" aria-label="Title" required maxlength="200">
+            <button type="submit" class="small">Import</button>
+          </form>
+        </td>
+      </tr>
+    {% endfor %}
+    </tbody>
+  </table></div>
+  {% endif %}
+</section>
+{% endfor %}
+{% if last_scan %}
+<section class="panel">
+  <div class="panel-head">
+    <div><h2>Last scan</h2><p class="muted small">{{ last_scan.finished_at | datetime }} UTC · {{ scan_summary }}</p></div>
+    {% if last_scan.errors | length > 0 %}<span class="badge bad">{{ last_scan.errors | length }} problem{% if last_scan.errors | length != 1 %}s{% endif %}</span>{% else %}<span class="badge ok">no problems</span>{% endif %}
+  </div>
+  {% if last_scan.imported_games | length > 0 or last_scan.imported_versions | length > 0 %}
+  <div class="panel-body">
+    <dl class="kv">
+      {% if last_scan.imported_games | length > 0 %}<dt>New games</dt><dd>{{ last_scan.imported_games | join(sep=", ") }}</dd>{% endif %}
+      {% if last_scan.imported_versions | length > 0 %}<dt>New versions</dt><dd>{{ last_scan.imported_versions | join(sep=", ") }}</dd>{% endif %}
+    </dl>
+  </div>
+  {% endif %}
+  {% if last_scan.errors | length > 0 %}
+  <ul class="list">
+    {% for error in last_scan.errors %}<li><span class="dot error"></span><div class="grow detail">{{ error }}</div></li>{% endfor %}
+  </ul>
+  {% endif %}
+</section>
+{% endif %}
+{% endblock admin %}

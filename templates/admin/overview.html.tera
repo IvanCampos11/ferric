@@ -1,0 +1,119 @@
+{% extends "admin/layout" %}
+{% block admin %}
+<div class="page-head">
+  <div>
+    <h1>Overview</h1>
+    <p class="subtitle">Everything on this server at a glance.</p>
+  </div>
+  <div class="button-group">
+    <form method="post" action="/admin/scan" class="inline"><button type="submit" class="secondary">Scan libraries</button></form>
+    <a class="button" href="/admin/users">Invite someone</a>
+  </div>
+</div>
+
+<div class="stats">
+  <a class="stat" href="/admin/games">
+    <div class="label">Games</div>
+    <div class="value">{{ totals.games }}</div>
+    <div class="sub">{% if totals.archived_games > 0 %}{{ totals.archived_games }} archived{% else %}none archived{% endif %}</div>
+  </a>
+  <a class="stat" href="/admin/games">
+    <div class="label">Versions ready</div>
+    <div class="value">{{ totals.versions_ready }}</div>
+    <div class="sub">{% if totals.versions_pending > 0 %}{{ totals.versions_pending }} indexing{% else %}{{ totals.game_bytes | bytes }} of games{% endif %}</div>
+  </a>
+  <a class="stat" href="/admin/users">
+    <div class="label">Players</div>
+    <div class="value">{{ totals.users }}</div>
+    <div class="sub">{{ totals.devices }} paired device{% if totals.devices != 1 %}s{% endif %}</div>
+  </a>
+  <div class="stat">
+    <div class="label">Played this week</div>
+    <div class="value">{{ totals.playtime_week | duration }}</div>
+    <div class="sub">{{ totals.playtime_total | duration }} in total</div>
+  </div>
+  <a class="stat" href="/admin/storage">
+    <div class="label">Cloud saves</div>
+    <div class="value">{{ totals.save_snapshots }}</div>
+    <div class="sub">{{ totals.save_bytes | bytes }} stored</div>
+  </a>
+  <a class="stat" href="/admin/uploads">
+    <div class="label">Uploads in progress</div>
+    <div class="value">{{ totals.uploads }}</div>
+    <div class="sub">from desktop clients</div>
+  </a>
+</div>
+
+<div class="columns">
+  <section class="panel">
+    <div class="panel-head">
+      <div>
+        <h2>Needs attention</h2>
+        <p class="muted small">Problems and unfinished work, with a link to each fix.</p>
+      </div>
+      {% if attention | length > 0 %}<span class="badge warn plain">{{ attention | length }}</span>{% endif %}
+    </div>
+    {% if attention | length == 0 %}
+      <div class="empty"><strong>All clear</strong><p>No failed indexing, storage copies or metadata lookups.</p></div>
+    {% else %}
+    <ul class="list">
+      {% for item in attention %}
+      <li>
+        <span class="dot {{ item.level }}"></span>
+        <div class="grow">
+          <a class="title" href="{{ item.href }}">{{ item.title }}</a>
+          {% if item.detail %}<div class="detail">{{ item.detail }}</div>{% endif %}
+        </div>
+      </li>
+      {% endfor %}
+    </ul>
+    {% endif %}
+  </section>
+
+  <div>
+    <section class="panel">
+      <div class="panel-head"><h2>Recently added</h2><a class="small" href="/admin/games">All games</a></div>
+      {% if recent | length == 0 %}
+        <div class="empty"><p>No versions yet. Add games to a library folder or upload them from the desktop client.</p></div>
+      {% else %}
+      <ul class="list">
+        {% for version in recent %}
+        <li>
+          <div class="grow">
+            <a class="title" href="/admin/games/{{ version.game_id }}?tab=versions">{{ version.game_title }}</a>
+            <div class="detail">{{ version.name }} · {{ version.platform }}</div>
+          </div>
+          {% if version.manifest_status == "ready" %}<span class="badge ok">ready</span>
+          {% elif version.manifest_status == "pending" %}<span class="badge info">indexing</span>
+          {% else %}<span class="badge bad">failed</span>{% endif %}
+        </li>
+        {% endfor %}
+      </ul>
+      {% endif %}
+    </section>
+
+    <section class="panel">
+      <div class="panel-head"><h2>Most played, last 30 days</h2></div>
+      {% if top | length == 0 %}
+        <div class="empty"><p>Nobody has played anything recently.</p></div>
+      {% else %}
+      <ul class="list">
+        {% for game in top %}
+        <li>
+          <div class="grow">
+            <a class="title" href="/admin/games/{{ game.game_id }}?tab=players">{{ game.title }}</a>
+            <div class="detail">{{ game.players }} player{% if game.players != 1 %}s{% endif %}</div>
+          </div>
+          <span class="meta">{{ game.seconds | duration }}</span>
+        </li>
+        {% endfor %}
+      </ul>
+      {% endif %}
+    </section>
+  </div>
+</div>
+
+{% if last_scan %}
+<p class="muted small">Last library scan {{ last_scan.finished_at | datetime }} UTC. <a href="/admin/libraries">Details</a></p>
+{% endif %}
+{% endblock admin %}

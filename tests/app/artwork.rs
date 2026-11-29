@@ -44,6 +44,9 @@ async fn import(app: &TestApp) -> String {
         .await;
     location(&response)
         .trim_start_matches("/admin/games/")
+        .split('?')
+        .next()
+        .unwrap()
         .to_string()
 }
 
@@ -60,7 +63,10 @@ async fn upload_serve_and_remove_artwork() {
         .body(body)
         .dispatch()
         .await;
-    assert_eq!(location(&response), format!("/admin/games/{game_id}"));
+    assert_eq!(
+        location(&response),
+        format!("/admin/games/{game_id}?tab=artwork")
+    );
 
     let game = ferric::library::get_game(&app.pool, &game_id)
         .await
@@ -104,7 +110,10 @@ async fn upload_serve_and_remove_artwork() {
         .body(body)
         .dispatch()
         .await;
-    assert_eq!(location(&response), format!("/admin/games/{game_id}"));
+    assert_eq!(
+        location(&response),
+        format!("/admin/games/{game_id}?tab=artwork")
+    );
     let game = ferric::library::get_game(&app.pool, &game_id)
         .await
         .unwrap();
@@ -227,7 +236,10 @@ async fn metadata_hints_are_saved_even_when_fetching_is_off() {
             ],
         )
         .await;
-    assert_eq!(location(&response), format!("/admin/games/{game_id}"));
+    assert_eq!(
+        location(&response),
+        format!("/admin/games/{game_id}?tab=details")
+    );
     let game = ferric::library::get_game(&app.pool, &game_id)
         .await
         .unwrap();

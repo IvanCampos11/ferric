@@ -1,135 +1,69 @@
-{% extends "base" %}
-{% block content %}
-<p><a href="/admin">&larr; Admin</a> · <a href="/games/{{ game.slug }}">View as player</a></p>
-<h1>{{ game.title }}{% if game.archived_at %} <span class="tag">archived</span>{% endif %}</h1>
-<p class="muted">Folder: {{ game.library_id }}/{{ game.folder }}</p>
-
-<section class="card">
-  <h2>Metadata</h2>
-  <p>Status: {% include "admin/metadata_status" %}
-    {% if game.metadata_fetched_at %}<span class="muted">· last fetched {{ game.metadata_fetched_at | datetime }}</span>{% endif %}</p>
-  {% if game.metadata_error %}<p class="muted">{{ game.metadata_error }}</p>{% endif %}
-  <form method="post" action="/admin/games/{{ game.id }}/metadata" class="stack">
-    <div class="two-col">
-      <label>PCGamingWiki page <span class="muted">(blank = search by title)</span>
-        <input name="pcgamingwiki_page" value="{{ game.pcgamingwiki_page | default(value='') }}" maxlength="200" placeholder="{{ game.title }}"></label>
-      <label>Steam app ID <span class="muted">(optional)</span>
-        <input name="steam_app_id" value="{{ game.steam_app_id | default(value='') }}" inputmode="numeric" pattern="[0-9]*"></label>
+{% extends "admin/layout" %}
+{% block admin %}
+<div class="breadcrumbs"><a href="/admin/games">Games</a> / {{ game.title }}</div>
+<div class="game-hero">
+  {% if cover_url %}<img class="hero-cover" src="{{ cover_url }}" alt="">{% else %}<div class="hero-cover placeholder" aria-hidden="true">{{ game.title | truncate(length=1, end="") }}</div>{% endif %}
+  <div class="grow">
+    <h1>{{ game.title }}
+      {% if game.archived_at %}<span class="badge">archived</span>{% endif %}
+      {% if ready_versions == 0 %}<span class="badge warn">nothing to download</span>{% endif %}
+    </h1>
+    <div class="meta-row">
+      <span>Library <strong>{{ library_label }}</strong></span>
+      <span>Folder <strong>{{ game.folder }}</strong></span>
+      <span><strong>{{ ready_versions }}</strong> of {{ versions | length }} version{% if versions | length != 1 %}s{% endif %} ready</span>
+      {% if play_stats.players > 0 %}<span><strong>{{ play_stats.total_seconds | duration }}</strong> played by {{ play_stats.players }}</span>{% endif %}
     </div>
-    <div class="row">
-      <button type="submit">{% if metadata_enabled %}Save &amp; fetch metadata{% else %}Save{% endif %}</button>
-      <span class="muted small">{% if metadata_enabled %}Replaces details and artwork with data from PCGamingWiki and Steam.{% else %}Automatic metadata is off in ferric.toml.{% endif %}</span>
-    </div>
-  </form>
-</section>
-
-<section class="card">
-  <h2>Artwork</h2>
-  <div class="artwork">
-    <figure>
-      {% if cover_url %}<img class="cover" src="{{ cover_url }}" alt="Cover">{% else %}<div class="cover cover-placeholder">?</div>{% endif %}
-      <figcaption>Cover (portrait)
-        {% if cover_url %}<form method="post" action="/admin/games/{{ game.id }}/images/cover/remove" class="inline"><button type="submit" class="link small">Remove</button></form>{% endif %}
-      </figcaption>
-    </figure>
-    <figure class="wide">
-      {% if banner_url %}<img class="banner" src="{{ banner_url }}" alt="Banner">{% else %}<div class="banner cover-placeholder">?</div>{% endif %}
-      <figcaption>Banner (wide)
-        {% if banner_url %}<form method="post" action="/admin/games/{{ game.id }}/images/banner/remove" class="inline"><button type="submit" class="link small">Remove</button></form>{% endif %}
-      </figcaption>
-    </figure>
   </div>
-  <form method="post" action="/admin/games/{{ game.id }}/images" enctype="multipart/form-data" class="row">
-    <label>Cover <input type="file" name="cover" accept="image/png,image/jpeg,image/webp"></label>
-    <label>Banner <input type="file" name="banner" accept="image/png,image/jpeg,image/webp"></label>
-    <button type="submit" class="small">Upload</button>
-    <span class="muted small">PNG, JPEG or WebP, up to 10 MiB.</span>
-  </form>
-</section>
+  <a class="button secondary" href="/games/{{ game.slug }}">View as player</a>
+</div>
 
-<section class="card">
-  <h2>Details</h2>
-  <form method="post" action="/admin/games/{{ game.id }}" class="stack">
-    <div class="two-col">
-      <label>Title <input name="title" value="{{ game.title }}" required maxlength="200"></label>
-      <label>Slug <input name="slug" value="{{ game.slug }}" required maxlength="64"></label>
-      <label>Developers <input name="developers" value="{{ game.developers | default(value='') }}" maxlength="500"></label>
-      <label>Publishers <input name="publishers" value="{{ game.publishers | default(value='') }}" maxlength="500"></label>
-      <label>Genres <input name="genres" value="{{ game.genres | default(value='') }}" maxlength="500"></label>
-      <label>Release date <input name="release_date" value="{{ game.release_date | default(value='') }}" maxlength="100"></label>
+<nav class="tabs" aria-label="Game sections">
+  {% for t in tabs %}
+  <a href="/admin/games/{{ game.id }}?tab={{ t.0 }}" class="{% if tab == t.0 %}active{% endif %}">{{ t.1 }}{% if t.0 == "versions" %}<span class="n">{{ versions | length }}</span>{% elif t.0 == "players" and players | length > 0 %}<span class="n">{{ players | length }}</span>{% endif %}</a>
+  {% endfor %}
+</nav>
+
+{% if tab == "versions" %}
+<section class="panel">
+  <div class="panel-head">
+    <div>
+      <h2>Versions</h2>
+      <p class="muted small">The <strong>current</strong> version for each platform and channel is what clients install and update to.</p>
     </div>
-    <label>Description <textarea name="description" rows="6">{{ game.description | default(value="") }}</textarea></label>
-    <button type="submit">Save</button>
-  </form>
-  <div class="row spaced">
-    {% if game.archived_at %}
-    <form method="post" action="/admin/games/{{ game.id }}/unarchive" class="inline"><button type="submit" class="secondary">Restore game</button></form>
-    {% else %}
-    <form method="post" action="/admin/games/{{ game.id }}/archive" class="inline"><button type="submit" class="danger">Archive game</button></form>
-    {% endif %}
   </div>
-</section>
-
-<section class="card">
-  <h2>Save locations</h2>
-  <p class="muted">Where the game keeps its saves, used by the desktop client for cloud saves. One per line as
-    <code>platform: path</code>, with platform <code>windows</code>, <code>linux</code> or <code>macos</code> and
-    PCGamingWiki path variables, e.g. <code>windows: {appdata}/Celeste/Saves</code>.
-    {% if game.save_locations_custom %}These were set by hand, so metadata lookups won't change them. Clear the box to let them.
-    {% else %}Filled in from PCGamingWiki when available. Saving here keeps your version from then on.{% endif %}</p>
-  <form method="post" action="/admin/games/{{ game.id }}/saves" class="stack">
-    <textarea name="locations" rows="{{ save_locations | length + 2 }}" spellcheck="false"
-      placeholder="windows: {appdata}/Game/Saves&#10;linux: {xdgdatahome}/Game/Saves">{{ save_locations_text }}</textarea>
-    <button type="submit">Save locations</button>
-  </form>
-</section>
-
-<section class="card">
-  <h2>Playtime</h2>
-  {% if players | length == 0 %}
-    <p class="muted">Nobody has played this yet.</p>
+  {% if versions | length == 0 %}
+    <div class="empty"><strong>No versions yet</strong><p>Add one from the game's folder below, or upload it with the Ferric desktop client.</p></div>
   {% else %}
-    <p>{{ play_stats.total_seconds | duration }} in total across {{ play_stats.players }} player{% if play_stats.players != 1 %}s{% endif %}{% if play_stats.last_played_at %}, last played {{ play_stats.last_played_at | datetime }}{% endif %}.</p>
-    <div class="table-wrap"><table>
-      <thead><tr><th>Player</th><th>Playtime</th><th>Sessions</th></tr></thead>
-      <tbody>{% for player in players %}<tr><td>{{ player.display_name }} <span class="muted">{{ player.username }}</span></td><td>{{ player.total_seconds | duration }}</td><td>{{ player.sessions }}</td></tr>{% endfor %}</tbody>
-    </table></div>
-  {% endif %}
-</section>
-
-<section class="card">
-  <h2>Versions</h2>
-  <p class="muted small">The <strong>current</strong> version per platform and channel is what clients install and update to.</p>
-  {% if versions | length == 0 %}<p class="muted">No versions imported yet.</p>{% else %}
   <div class="table-wrap"><table>
-    <thead><tr><th>Name</th><th>Platform</th><th>Channel</th><th>Status</th><th>Size</th><th>Files</th><th></th></tr></thead>
+    <thead><tr><th>Version</th><th>Platform</th><th>Channel</th><th>Status</th><th class="num">Size</th><th>Files</th><th></th></tr></thead>
     <tbody>
     {% for version in versions %}
       <tr>
-        <td>{{ version.name }}{% if version.is_current %} <span class="tag ok">current</span>{% endif %}</td>
+        <td><strong>{{ version.name }}</strong>{% if version.is_current %} <span class="badge ok plain">current</span>{% endif %}</td>
         <td><span class="tag">{{ version.platform }}</span></td>
         <td>{{ version.channel }}</td>
         <td>
-          {% if version.manifest_status == "ready" %}<span class="tag ok">ready</span>
-          {% elif version.manifest_status == "pending" %}<span class="tag">indexing…</span>
-          {% else %}<span class="tag bad">failed</span><br><span class="muted">{{ version.manifest_error }}</span>{% endif %}
+          {% if version.manifest_status == "ready" %}<span class="badge ok">ready</span>
+          {% elif version.manifest_status == "pending" %}<span class="badge info">indexing</span>
+          {% else %}<span class="badge bad">failed</span><div class="muted small">{{ version.manifest_error }}</div>{% endif %}
         </td>
-        <td>{% if version.total_size %}{{ version.total_size | bytes }}{% endif %}</td>
-        <td>{{ version.files }}{% if version.content_error %}<br><span class="muted small">{{ version.content_error }}</span>{% endif %}</td>
+        <td class="num">{% if version.total_size %}{{ version.total_size | bytes }}{% else %}<span class="faint">—</span>{% endif %}</td>
+        <td>{{ version.files }}{% if version.content_error %}<div class="muted small">{{ version.content_error }}</div>{% endif %}</td>
         <td class="actions">
           {% if version.manifest_status == "ready" and not version.is_current %}
-          <form method="post" action="/admin/versions/{{ version.id }}/current" class="inline"><button type="submit" class="small">Make current</button></form>
+          <form method="post" action="/admin/versions/{{ version.id }}/current"><button type="submit" class="small">Make current</button></form>
           {% endif %}
-          {% if version.has_folder %}<form method="post" action="/admin/versions/{{ version.id }}/rescan" class="inline"><button type="submit" class="small secondary">Re-index</button></form>{% endif %}
-          {% if version.can_retry_copy %}<form method="post" action="/admin/versions/{{ version.id }}/copy" class="inline"><button type="submit" class="small secondary">Retry copy</button></form>{% endif %}
-          {% if version.can_free %}<form method="post" action="/admin/versions/{{ version.id }}/free" class="inline"><button type="submit" class="small secondary" title="Its files are in storage; the folder copy is no longer needed">Delete folder copy</button></form>{% endif %}
-          <form method="post" action="/admin/versions/{{ version.id }}/delete" class="inline"><button type="submit" class="small danger">Remove</button></form>
+          {% if version.has_folder %}<form method="post" action="/admin/versions/{{ version.id }}/rescan"><button type="submit" class="small secondary" title="Hash the folder again after changing its files">Re-index</button></form>{% endif %}
+          {% if version.can_retry_copy %}<form method="post" action="/admin/versions/{{ version.id }}/copy"><button type="submit" class="small secondary">Retry copy</button></form>{% endif %}
+          {% if version.can_free %}<form method="post" action="/admin/versions/{{ version.id }}/free"><button type="submit" class="small secondary" title="Its files are in storage; the folder copy is no longer needed">Delete folder copy</button></form>{% endif %}
+          <form method="post" action="/admin/versions/{{ version.id }}/delete"><button type="submit" class="small danger" title="Remove from Ferric (files on disk stay)">Remove</button></form>
         </td>
       </tr>
       <tr class="subrow">
         <td colspan="7">
           <details>
-            <summary>Launch: <code>{{ version.launch_command }}</code>{% if version.setup_command %} · setup: <code>{{ version.setup_command }}</code>{% endif %}</summary>
+            <summary>Launch <code>{{ version.launch_command }}</code>{% if version.setup_command %} · setup <code>{{ version.setup_command }}</code>{% endif %} · edit</summary>
             <form method="post" action="/admin/versions/{{ version.id }}" class="stack edit-version">
               <div class="two-col">
                 <label>Launch command <input name="launch_command" value="{{ version.launch_command }}" required maxlength="1024"></label>
@@ -138,7 +72,7 @@
                   <select name="channel">{% for c in channels %}<option value="{{ c }}"{% if c == version.channel %} selected{% endif %}>{{ c }}</option>{% endfor %}</select>
                 </label>
               </div>
-              <button type="submit" class="small">Save version</button>
+              <div><button type="submit" class="small">Save version</button></div>
             </form>
           </details>
         </td>
@@ -147,48 +81,196 @@
     </tbody>
   </table></div>
   {% endif %}
+</section>
 
-  <h3>Import a version</h3>
-  {% if scan_error %}
-    <p class="flash flash-error">Can't read the game folder: {{ scan_error }}</p>
-  {% elif unimported | length == 0 %}
-    <p class="muted">No new version folders. Upload one with the Ferric desktop client (signed in as an admin), or add one inside <code>{{ game.folder }}/</code> on disk and reload. Tip: put a <code>ferric.version.toml</code> in it and it's imported automatically.</p>
-  {% else %}
-  <form method="post" action="/admin/games/{{ game.id }}/versions" class="stack">
-    <div class="two-col">
-      <label>Folder
-        <select name="name" required>{% for folder in unimported %}<option value="{{ folder }}">{{ folder }}</option>{% endfor %}</select>
-      </label>
-      <label>Platform
-        <select name="platform" required>{% for p in platforms %}<option value="{{ p }}">{{ p }}</option>{% endfor %}</select>
-      </label>
-      <label>Launch command <span class="muted">(relative to the version folder)</span>
-        <input name="launch_command" placeholder="bin/game.x86_64" required maxlength="1024"></label>
-      <label>Setup command <span class="muted">(optional, run once after install)</span>
-        <input name="setup_command" placeholder="redist/vcredist_x64.exe /quiet" maxlength="1024"></label>
-      <label>Channel
-        <select name="channel">{% for c in channels %}<option value="{{ c }}">{{ c }}</option>{% endfor %}</select>
-      </label>
+<section class="panel">
+  <div class="panel-head">
+    <div>
+      <h2>Add a version</h2>
+      <p class="muted small">From a folder inside <code>{{ game.folder }}/</code> in the library. To add one from your computer, use the Ferric desktop client signed in as an admin.</p>
     </div>
-    <label class="check"><input type="checkbox" name="make_current" value="true" checked> Make this the current version once indexed</label>
-    <button type="submit">Import version</button>
+  </div>
+  {% if scan_error %}
+    <div class="panel-body"><div class="flash flash-error">Can't read the game folder: {{ scan_error }}</div></div>
+  {% elif unimported | length == 0 %}
+    <div class="empty"><p>No new version folders. Add one on disk and reload. Tip: put a <code>ferric.version.toml</code> in it and it's imported automatically.</p></div>
+  {% else %}
+  <form method="post" action="/admin/games/{{ game.id }}/versions">
+    <div class="panel-body">
+      <div class="two-col">
+        <label>Folder
+          <select name="name" required>{% for folder in unimported %}<option value="{{ folder }}">{{ folder }}</option>{% endfor %}</select>
+        </label>
+        <label>Platform
+          <select name="platform" required>{% for p in platforms %}<option value="{{ p }}">{{ p }}</option>{% endfor %}</select>
+        </label>
+        <label>Launch command <span class="hint">Relative to the version folder</span>
+          <input name="launch_command" placeholder="bin/game.x86_64" required maxlength="1024"></label>
+        <label>Setup command <span class="hint">Optional, run once after install</span>
+          <input name="setup_command" placeholder="redist/vcredist_x64.exe /quiet" maxlength="1024"></label>
+        <label>Channel
+          <select name="channel">{% for c in channels %}<option value="{{ c }}">{{ c }}</option>{% endfor %}</select>
+        </label>
+      </div>
+    </div>
+    <div class="form-actions">
+      <label class="check hint"><input type="checkbox" name="make_current" value="true" checked> Make it the current version once indexed</label>
+      <button type="submit">Add version</button>
+    </div>
   </form>
   {% endif %}
 </section>
 
-<section class="card">
-  <details>
-    <summary><strong>Delete game</strong></summary>
-    <p>Removes {{ game.title }}, all of its versions, artwork and everyone's play history from Ferric.
-      Players who installed it keep their local files. To only hide it, archive it instead.</p>
-    <form method="post" action="/admin/games/{{ game.id }}/delete" class="stack">
-      <label class="check"><input type="checkbox" name="delete_files" value="true">
-        Also delete the folder <code>{{ game.folder }}</code> from the library on disk</label>
-      <p class="muted small">If you keep the folder, it stays listed on the dashboard but isn't re-imported automatically.</p>
-      <label>Type <strong>{{ game.slug }}</strong> to confirm
-        <input name="confirm" required autocomplete="off" spellcheck="false"></label>
-      <button type="submit" class="danger">Delete game</button>
-    </form>
-  </details>
+{% elif tab == "details" %}
+<section class="panel">
+  <div class="panel-head"><h2>Details</h2></div>
+  <form method="post" action="/admin/games/{{ game.id }}">
+    <div class="panel-body stack">
+      <div class="two-col">
+        <label>Title <input name="title" value="{{ game.title }}" required maxlength="200"></label>
+        <label>Slug <span class="hint">Used in the game's web address</span><input name="slug" value="{{ game.slug }}" required maxlength="64"></label>
+        <label>Developers <input name="developers" value="{{ game.developers | default(value='') }}" maxlength="500"></label>
+        <label>Publishers <input name="publishers" value="{{ game.publishers | default(value='') }}" maxlength="500"></label>
+        <label>Genres <input name="genres" value="{{ game.genres | default(value='') }}" maxlength="500"></label>
+        <label>Release date <input name="release_date" value="{{ game.release_date | default(value='') }}" maxlength="100"></label>
+      </div>
+      <label>Description <textarea name="description" rows="7">{{ game.description | default(value="") }}</textarea></label>
+    </div>
+    <div class="form-actions"><button type="submit">Save details</button></div>
+  </form>
 </section>
-{% endblock content %}
+
+<section class="panel">
+  <div class="panel-head">
+    <div>
+      <h2>Metadata lookup</h2>
+      <p class="muted small">Descriptions, artwork and save locations from PCGamingWiki and the Steam store.</p>
+    </div>
+    <div>{% include "admin/metadata_status" %}{% if game.metadata_fetched_at %} <span class="muted small">last fetched {{ game.metadata_fetched_at | datetime }} UTC</span>{% endif %}</div>
+  </div>
+  <form method="post" action="/admin/games/{{ game.id }}/metadata">
+    <div class="panel-body stack">
+      {% if game.metadata_error %}<div class="flash flash-error">{{ game.metadata_error }}</div>{% endif %}
+      <div class="two-col">
+        <label>PCGamingWiki page <span class="hint">Blank: search by title</span>
+          <input name="pcgamingwiki_page" value="{{ game.pcgamingwiki_page | default(value='') }}" maxlength="200" placeholder="{{ game.title }}"></label>
+        <label>Steam app ID <span class="hint">Optional; the number in the store page's address</span>
+          <input name="steam_app_id" value="{{ game.steam_app_id | default(value='') }}" inputmode="numeric" pattern="[0-9]*"></label>
+      </div>
+    </div>
+    <div class="form-actions">
+      <span class="hint">{% if metadata_enabled %}Replaces details and artwork with what's found.{% else %}Automatic metadata is off in ferric.toml.{% endif %}</span>
+      <button type="submit">{% if metadata_enabled %}Save and fetch{% else %}Save{% endif %}</button>
+    </div>
+  </form>
+</section>
+
+{% elif tab == "artwork" %}
+<section class="panel">
+  <div class="panel-head">
+    <div>
+      <h2>Artwork</h2>
+      <p class="muted small">Shown in the library and the desktop client. Fetched automatically when available.</p>
+    </div>
+  </div>
+  <div class="panel-body">
+    <div class="artwork">
+      <figure>
+        {% if cover_url %}<img class="cover" src="{{ cover_url }}" alt="Cover">{% else %}<div class="cover cover-placeholder">?</div>{% endif %}
+        <figcaption><span>Cover · portrait, 2:3</span>
+          {% if cover_url %}<form method="post" action="/admin/games/{{ game.id }}/images/cover/remove" class="inline"><button type="submit" class="link small">Remove</button></form>{% endif %}
+        </figcaption>
+      </figure>
+      <figure class="wide">
+        {% if banner_url %}<img class="banner" src="{{ banner_url }}" alt="Banner">{% else %}<div class="banner cover-placeholder">?</div>{% endif %}
+        <figcaption><span>Banner · wide, about 31:10</span>
+          {% if banner_url %}<form method="post" action="/admin/games/{{ game.id }}/images/banner/remove" class="inline"><button type="submit" class="link small">Remove</button></form>{% endif %}
+        </figcaption>
+      </figure>
+    </div>
+  </div>
+  <form method="post" action="/admin/games/{{ game.id }}/images" enctype="multipart/form-data">
+    <div class="panel-body two-col">
+      <label>New cover <input type="file" name="cover" accept="image/png,image/jpeg,image/webp"></label>
+      <label>New banner <input type="file" name="banner" accept="image/png,image/jpeg,image/webp"></label>
+    </div>
+    <div class="form-actions"><span class="hint">PNG, JPEG or WebP, up to 10 MiB.</span><button type="submit">Upload</button></div>
+  </form>
+</section>
+
+{% elif tab == "saves" %}
+<section class="panel">
+  <div class="panel-head">
+    <div>
+      <h2>Save locations</h2>
+      <p class="muted small">Where the game keeps its saves; the desktop client uses them for cloud saves.</p>
+    </div>
+    {% if game.save_locations_custom %}<span class="badge info">set by hand</span>{% elif save_locations | length > 0 %}<span class="badge">from PCGamingWiki</span>{% endif %}
+  </div>
+  <form method="post" action="/admin/games/{{ game.id }}/saves">
+    <div class="panel-body stack">
+      <p class="muted small">One per line as <code>platform: path</code>, with platform <code>windows</code>, <code>linux</code> or <code>macos</code>, using PCGamingWiki path variables, e.g. <code>windows: {appdata}/Celeste/Saves</code>.
+        {% if game.save_locations_custom %}Metadata lookups won't change these; clear the box to let them.{% else %}Saving here keeps your version from then on.{% endif %}</p>
+      <textarea name="locations" class="mono" rows="{{ save_locations | length + 3 }}" spellcheck="false"
+        placeholder="windows: {appdata}/Game/Saves&#10;linux: {xdgdatahome}/Game/Saves">{{ save_locations_text }}</textarea>
+    </div>
+    <div class="form-actions"><button type="submit">Save locations</button></div>
+  </form>
+</section>
+
+{% elif tab == "players" %}
+<section class="panel">
+  <div class="panel-head">
+    <div>
+      <h2>Players</h2>
+      {% if players | length > 0 %}<p class="muted small">{{ play_stats.total_seconds | duration }} in total{% if play_stats.last_played_at %}, last played {{ play_stats.last_played_at | datetime }} UTC{% endif %}.</p>{% endif %}
+    </div>
+  </div>
+  {% if players | length == 0 %}
+    <div class="empty"><strong>Nobody has played this yet</strong><p>Playtime appears here once the desktop client reports a session.</p></div>
+  {% else %}
+  <div class="table-wrap"><table>
+    <thead><tr><th>Player</th><th class="num">Playtime</th><th class="num">Sessions</th></tr></thead>
+    <tbody>{% for player in players %}<tr><td><strong>{{ player.display_name }}</strong> <span class="muted small">{{ player.username }}</span></td><td class="num">{{ player.total_seconds | duration }}</td><td class="num">{{ player.sessions }}</td></tr>{% endfor %}</tbody>
+  </table></div>
+  {% endif %}
+</section>
+
+{% elif tab == "settings" %}
+<section class="panel">
+  <div class="panel-head"><h2>Visibility</h2></div>
+  <div class="setting">
+    <div>
+      <h3>{% if game.archived_at %}Archived{% else %}Visible to players{% endif %}</h3>
+      <p class="help">{% if game.archived_at %}Players can't see or download this game. Everything is kept.{% else %}Archiving hides the game from players and clients but keeps everything, so it can be restored any time.{% endif %}</p>
+    </div>
+    <div>
+      {% if game.archived_at %}
+      <form method="post" action="/admin/games/{{ game.id }}/unarchive" class="inline"><button type="submit">Restore game</button></form>
+      {% else %}
+      <form method="post" action="/admin/games/{{ game.id }}/archive" class="inline"><button type="submit" class="secondary">Archive game</button></form>
+      {% endif %}
+    </div>
+  </div>
+</section>
+
+<section class="panel danger">
+  <div class="panel-head"><h2>Delete game</h2></div>
+  <form method="post" action="/admin/games/{{ game.id }}/delete">
+    <div class="setting">
+      <div>
+        <h3>Remove {{ game.title }} from Ferric</h3>
+        <p class="help">Deletes all versions, artwork and everyone's play history. Players who installed it keep their local files. To only hide it, archive it instead.</p>
+      </div>
+      <div class="stack">
+        <label class="check"><input type="checkbox" name="delete_files" value="true"> Also delete the folder <code>{{ game.folder }}</code> from the library on disk</label>
+        <p class="hint">If you keep the folder, it stays listed under Libraries but isn't re-imported automatically.</p>
+        <label><span>Type <code>{{ game.slug }}</code> to confirm</span>
+          <input name="confirm" required autocomplete="off" spellcheck="false"></label>
+      </div>
+    </div>
+    <div class="form-actions"><button type="submit" class="danger solid">Delete game</button></div>
+  </form>
+</section>
+{% endif %}
+{% endblock admin %}

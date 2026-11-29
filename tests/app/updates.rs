@@ -54,6 +54,9 @@ async fn setup(app: &TestApp) -> String {
         .await;
     location(&response)
         .trim_start_matches("/admin/games/")
+        .split('?')
+        .next()
+        .unwrap()
         .to_string()
 }
 
@@ -168,6 +171,9 @@ async fn delta_lists_changed_chunks_only() {
         .await;
     let other = location(&response)
         .trim_start_matches("/admin/games/")
+        .split('?')
+        .next()
+        .unwrap()
         .to_string();
     let other_v1 = import_version(&app, &other, &[("name", "v1")]).await;
     let (status, _) = app

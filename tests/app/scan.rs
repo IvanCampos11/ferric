@@ -25,7 +25,7 @@ async fn scan_imports_described_folders_only() {
     );
 
     let response = app.post_form("/admin/scan", &[]).await;
-    assert_eq!(super::location(&response), "/admin");
+    assert_eq!(super::location(&response), "/admin/libraries");
 
     let games = ferric::library::list_games(&app.pool, true).await.unwrap();
     let titles: Vec<&str> = games.iter().map(|g| g.game.title.as_str()).collect();
@@ -62,7 +62,7 @@ async fn scan_imports_described_folders_only() {
 
     // Dashboard reports what still needs a human: "Manual Game" and the
     // undescribed 1.1-wip version; plus the broken spec as a problem.
-    let (_, page) = app.get_text("/admin").await;
+    let (_, page) = app.get_text("/admin/libraries").await;
     assert!(page.contains("2 folder(s) need a manual import"), "{page}");
     assert!(
         page.contains("ferric.version.toml"),
