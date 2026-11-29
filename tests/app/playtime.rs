@@ -182,7 +182,7 @@ async fn admins_edit_save_locations_and_metadata_leaves_them() {
         }],
         ..Default::default()
     };
-    ferric::metadata::apply(&app.pool, &app.config(), &game, fetched, true)
+    ferric::metadata::apply(&app.pool, &app.stores(), &game, fetched, true)
         .await
         .unwrap();
     let game = ferric::library::get_game(&app.pool, &game_id)

@@ -8,6 +8,7 @@ use crate::library::worker::ManifestQueue;
 use crate::library::ManifestCache;
 use crate::metadata::MetadataQueue;
 use crate::rate_limit::RateLimits;
+use crate::storage::Stores;
 
 /// Everything handlers need, managed by Rocket as one piece of state.
 /// Cheap to clone (everything is shared), so background tasks get a copy.
@@ -15,6 +16,8 @@ use crate::rate_limit::RateLimits;
 pub struct AppState {
     pub pool: SqlitePool,
     pub config: Arc<Config>,
+    /// Local folders and S3 buckets holding saves, artwork and backups.
+    pub stores: Stores,
     pub limits: Arc<RateLimits>,
     pub manifests: ManifestQueue,
     /// Recently parsed manifests, for chunk and pack downloads.

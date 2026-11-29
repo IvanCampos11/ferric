@@ -18,7 +18,11 @@ ExecStart=/usr/local/bin/ferric serve
 Restart=on-failure
 StateDirectory=ferric
 
-# Hardening: Ferric only needs to write its data dir and read game libraries.
+# Hardening: Ferric needs to write its data dir, and only reads game
+# libraries. To upload versions from the desktop client, delete games with
+# their files, or use extra local [[storage]] folders, add those paths to
+# ReadWritePaths (space-separated), e.g.
+#   ReadWritePaths=/var/lib/ferric /srv/games /mnt/nas/ferric
 NoNewPrivileges=true
 ProtectSystem=strict
 ProtectHome=read-only

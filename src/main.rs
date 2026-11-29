@@ -12,6 +12,7 @@ use tracing_subscriber::{fmt, EnvFilter};
 
 use ferric::config::Config;
 use ferric::error::{Error, Result};
+use ferric::storage::Stores;
 use ferric::{auth, db, library};
 
 #[derive(Parser)]
@@ -45,8 +46,25 @@ enum Command {
     },
     /// List library folders that haven't been imported
     Scan,
-    /// Write a consistent copy of the database (safe while running)
-    Backup { destination: PathBuf },
+    /// Back up the database to the [backup] store now. With a folder,
+    /// export everything instead: database, cloud saves and artwork
+    /// (safe while the server is running)
+    Backup { destination: Option<PathBuf> },
+    /// Print the manifest Ferric builds for a folder (as JSON), e.g. to
+    /// check a desktop client's own manifest code against
+    Manifest { folder: PathBuf },
+    /// Check or reorganise storage (local folders and S3 buckets)
+    #[command(subcommand)]
+    Storage(StorageCommand),
+}
+
+#[derive(Subcommand)]
+enum StorageCommand {
+    /// Write, read back and delete a test object in every store
+    Check,
+    /// Move cloud saves and artwork into the stores the config now names
+    /// (e.g. after changing [saves] storage). Safe while running.
+    Migrate,
 }
 
 #[derive(Subcommand)]
@@ -116,10 +134,24 @@ async fn run(cli: Cli) -> Result<()> {
     if let Command::Serve = command {
         return ferric::serve(config).await;
     }
+    if let Command::Manifest { folder } = &command {
+        let layout = config.manifest_layout;
+        let folder = folder.clone();
+        let manifest =
+            tokio::task::spawn_blocking(move || library::manifest::generate(&folder, layout))
+                .await
+                .map_err(|error| Error::Internal(error.to_string()))??;
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&manifest)
+                .map_err(|error| Error::Internal(error.to_string()))?
+        );
+        return Ok(());
+    }
 
     let pool = db::connect(&config.database_path()).await?;
     match command {
-        Command::Serve => unreachable!(),
+        Command::Serve | Command::Manifest { .. } => unreachable!(),
         Command::Migrate => println!("database is up to date"),
 
         Command::User(UserCommand::Create {
@@ -193,10 +225,101 @@ async fn run(cli: Cli) -> Result<()> {
             }
         }
 
-        Command::Backup { destination } => {
-            db::backup(&pool, &destination).await?;
-            println!("database written to {}", destination.display());
+        Command::Backup {
+            destination: Some(destination),
+        } => {
+            let stores = Stores::from_config(&config)?;
+            let report = ferric::backup::export(&pool, &stores, &destination).await?;
+            println!(
+                "exported the database, {} cloud save(s) and {} artwork file(s) to {}",
+                report.saves,
+                report.artwork,
+                destination.display()
+            );
+            if !report.problems.is_empty() {
+                for problem in &report.problems {
+                    eprintln!("  problem: {problem}");
+                }
+                return Err(Error::Internal(format!(
+                    "{} file(s) could not be exported intact",
+                    report.problems.len()
+                )));
+            }
         }
+        Command::Backup { destination: None } => {
+            let stores = Stores::from_config(&config)?;
+            let key = ferric::backup::run(&pool, &config, &stores).await?;
+            println!(
+                "database backed up to {key} in storage {:?} ({})",
+                stores.backups().id(),
+                stores.backups().describe()
+            );
+        }
+
+        Command::Storage(StorageCommand::Check) => {
+            let stores = Stores::from_config(&config)?;
+            let mut failed = 0;
+            for store in stores.all() {
+                match check_store(store).await {
+                    Ok(()) => println!("ok      {:<12} {}", store.id(), store.describe()),
+                    Err(error) => {
+                        failed += 1;
+                        println!("FAILED  {:<12} {error}", store.id());
+                    }
+                }
+            }
+            if failed > 0 {
+                return Err(Error::Internal(format!(
+                    "{failed} store(s) failed the check"
+                )));
+            }
+        }
+        Command::Storage(StorageCommand::Migrate) => {
+            let stores = Stores::from_config(&config)?;
+            let saves = ferric::saves::migrate(&pool, &config, &stores).await?;
+            println!(
+                "cloud saves: moved {} to storage {:?}",
+                saves.moved,
+                stores.saves().id()
+            );
+            let artwork = ferric::assets::migrate(&pool, &stores).await?;
+            println!(
+                "artwork: moved {} to storage {:?}",
+                artwork.moved,
+                stores.artwork().id()
+            );
+            if saves.failed + artwork.failed > 0 {
+                return Err(Error::Internal(format!(
+                    "{} item(s) could not be moved; see the log above. Nothing was lost: \
+                     they stay where they were.",
+                    saves.failed + artwork.failed
+                )));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Round-trip a small object through a store.
+async fn check_store(store: &ferric::storage::Store) -> Result<()> {
+    use tokio::io::AsyncReadExt;
+    let key = format!("ferric-check/{}.txt", ferric::util::new_id("check"));
+    let payload = format!("ferric storage check {key}");
+    store
+        .put_bytes(&key, bytes::Bytes::from(payload.clone()))
+        .await?;
+    let mut read_back = String::new();
+    let Some(mut reader) = store.get(&key).await? else {
+        return Err(Error::Internal(
+            "wrote a test object but couldn't find it".into(),
+        ));
+    };
+    reader.read_to_string(&mut read_back).await?;
+    store.delete(&key).await?;
+    if read_back != payload {
+        return Err(Error::Internal(
+            "read back different bytes than were written".into(),
+        ));
     }
     Ok(())
 }

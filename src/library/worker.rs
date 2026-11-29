@@ -6,35 +6,65 @@ use std::sync::Arc;
 use sqlx::SqlitePool;
 use tokio::sync::mpsc;
 
-use super::manifest;
+use super::{content, manifest};
 use crate::config::Config;
 use crate::error::Result;
+use crate::storage::Stores;
+
+enum Job {
+    /// Hash a version's folder and store its manifest.
+    Index(String),
+    /// Copy a folder-served version into its library's store.
+    Ingest(String),
+}
 
 #[derive(Clone)]
 pub struct ManifestQueue {
-    sender: mpsc::UnboundedSender<String>,
+    sender: mpsc::UnboundedSender<Job>,
 }
 
 impl ManifestQueue {
     pub fn enqueue(&self, version_id: impl Into<String>) {
-        if self.sender.send(version_id.into()).is_err() {
+        self.send(Job::Index(version_id.into()));
+    }
+
+    pub fn enqueue_ingest(&self, version_id: impl Into<String>) {
+        self.send(Job::Ingest(version_id.into()));
+    }
+
+    fn send(&self, job: Job) {
+        if self.sender.send(job).is_err() {
             tracing::error!("manifest worker has stopped; version will stay pending until restart");
         }
     }
 }
 
-/// Start the worker and queue every version left pending (e.g. by a restart).
-pub async fn start(pool: SqlitePool, config: Arc<Config>) -> Result<ManifestQueue> {
-    let (sender, mut receiver) = mpsc::unbounded_channel::<String>();
+/// Start the worker and queue every version left pending (e.g. by a
+/// restart) or still waiting to be copied into its library's store.
+pub async fn start(pool: SqlitePool, config: Arc<Config>, stores: Stores) -> Result<ManifestQueue> {
+    let (sender, mut receiver) = mpsc::unbounded_channel::<Job>();
     let queue = ManifestQueue { sender };
 
     for id in super::pending_version_ids(&pool).await? {
         queue.enqueue(id);
     }
+    for id in content::versions_to_ingest(&pool, &config).await? {
+        queue.enqueue_ingest(id);
+    }
 
     tokio::spawn(async move {
-        while let Some(version_id) = receiver.recv().await {
-            if let Err(error) = build(&pool, &config, &version_id).await {
+        while let Some(job) = receiver.recv().await {
+            let (version_id, result) = match job {
+                Job::Index(id) => {
+                    let result = build(&pool, &config, &stores, &id).await;
+                    (id, result)
+                }
+                Job::Ingest(id) => {
+                    let result = content::ingest(&pool, &config, &stores, &id).await;
+                    (id, result)
+                }
+            };
+            if let Err(error) = result {
                 tracing::error!(%version_id, %error, "manifest job failed");
             }
         }
@@ -43,7 +73,12 @@ pub async fn start(pool: SqlitePool, config: Arc<Config>) -> Result<ManifestQueu
     Ok(queue)
 }
 
-async fn build(pool: &SqlitePool, config: &Config, version_id: &str) -> Result<()> {
+async fn build(
+    pool: &SqlitePool,
+    config: &Config,
+    stores: &Stores,
+    version_id: &str,
+) -> Result<()> {
     let layout = config.manifest_layout;
     let version = match super::get_version(pool, version_id).await {
         Ok(version) => version,
@@ -76,7 +111,15 @@ async fn build(pool: &SqlitePool, config: &Config, version_id: &str) -> Result<(
                 elapsed = ?started.elapsed(),
                 "manifest ready"
             );
-            super::store_manifest(pool, version_id, &manifest).await
+            super::store_manifest(pool, version_id, &manifest).await?;
+            // Libraries with storage keep their files there.
+            if config
+                .library(&game.library_id)
+                .is_some_and(|library| library.storage.is_some())
+            {
+                content::ingest(pool, config, stores, version_id).await?;
+            }
+            Ok(())
         }
         Ok(Err(error)) => {
             tracing::warn!(game = %game.title, version = %version.name, %error, "manifest failed");

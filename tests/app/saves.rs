@@ -6,17 +6,24 @@ use sha2::{Digest, Sha256};
 
 use super::{bearer, location, TestApp};
 
-fn zip(content: &str) -> Vec<u8> {
+pub(super) fn zip(content: &str) -> Vec<u8> {
     let mut bytes = b"PK\x03\x04".to_vec();
     bytes.extend_from_slice(content.as_bytes());
     bytes
 }
 
-fn sha(bytes: &[u8]) -> String {
+/// Files in a folder (0 if it doesn't exist yet).
+pub(super) fn count_files(dir: &std::path::Path) -> usize {
+    std::fs::read_dir(dir)
+        .map(|entries| entries.count())
+        .unwrap_or(0)
+}
+
+pub(super) fn sha(bytes: &[u8]) -> String {
     hex::encode(Sha256::digest(bytes))
 }
 
-async fn setup(app: &TestApp) -> String {
+pub(super) async fn setup(app: &TestApp) -> String {
     app.user("player", true).await;
     app.login("player").await;
     app.write_file("Game/ferric.game.toml", b"title = \"Game\"\n");
@@ -34,7 +41,7 @@ async fn setup(app: &TestApp) -> String {
         .id
 }
 
-async fn upload_with_hash(
+pub(super) async fn upload_with_hash(
     app: &TestApp,
     token: &str,
     game_id: &str,
@@ -58,7 +65,7 @@ async fn upload_with_hash(
     (status, serde_json::from_str(&body).unwrap_or(Value::Null))
 }
 
-async fn upload(
+pub(super) async fn upload(
     app: &TestApp,
     token: &str,
     game_id: &str,
@@ -68,7 +75,7 @@ async fn upload(
     upload_with_hash(app, token, game_id, query, bytes, &sha(bytes)).await
 }
 
-async fn cloud(app: &TestApp, token: &str, game_id: &str) -> Value {
+pub(super) async fn cloud(app: &TestApp, token: &str, game_id: &str) -> Value {
     let (status, body) = app
         .api_get(&format!("/api/v1/client/games/{game_id}/saves"), token)
         .await;
@@ -76,7 +83,11 @@ async fn cloud(app: &TestApp, token: &str, game_id: &str) -> Value {
     body
 }
 
-async fn download(app: &TestApp, token: &str, id: &str) -> (Status, Vec<u8>, Option<String>) {
+pub(super) async fn download(
+    app: &TestApp,
+    token: &str,
+    id: &str,
+) -> (Status, Vec<u8>, Option<String>) {
     let response = app
         .client
         .get(format!("/api/v1/client/saves/{id}"))
@@ -213,8 +224,8 @@ async fn bad_uploads_privacy_and_retention() {
         .await;
     assert_eq!(response.status(), Status::BadRequest);
     // Nothing was kept from the failed attempts.
-    let saves_dir = app.config().saves_dir();
-    assert_eq!(std::fs::read_dir(&saves_dir).unwrap().count(), 0);
+    let saves_dir = app.config().data_dir.join("saves");
+    assert_eq!(count_files(&saves_dir), 0);
 
     // Only the newest `keep` (3) snapshots stay, files included.
     let mut ids = Vec::new();
@@ -233,7 +244,7 @@ async fn bad_uploads_privacy_and_retention() {
     let saves = cloud(&app, &token, &game_id).await;
     assert_eq!(saves["snapshots"].as_array().unwrap().len(), 3);
     assert_eq!(saves["cloud"]["id"], ids[4].as_str());
-    assert_eq!(std::fs::read_dir(&saves_dir).unwrap().count(), 3);
+    assert_eq!(count_files(&saves_dir), 3);
     assert_eq!(download(&app, &token, &ids[0]).await.0, Status::NotFound);
 
     // Other players can't see or fetch them.
@@ -246,16 +257,30 @@ async fn bad_uploads_privacy_and_retention() {
     let (status, _) = app.get_text(&format!("/saves/{}/download", ids[4])).await;
     assert_eq!(status, Status::NotFound);
 
-    // Deleting the game deletes its saves; the hourly sweep removes files.
+    // Deleting the game deletes its saves; the hourly sweep removes the
+    // files, but only once they're over an hour old (a brand-new file may
+    // belong to an upload that is just being recorded).
     app.logout().await;
     app.login("player").await;
-    ferric::library::delete_game(&app.pool, &app.config(), &game_id, false)
+    ferric::library::delete_game(&app.pool, &app.config(), &app.stores(), &game_id, false)
         .await
         .unwrap();
-    ferric::saves::sweep(&app.pool, &app.config())
+    ferric::saves::sweep(&app.pool, &app.config(), &app.stores())
         .await
         .unwrap();
-    assert_eq!(std::fs::read_dir(&saves_dir).unwrap().count(), 0);
+    assert_eq!(count_files(&saves_dir), 3, "too new to be swept");
+    for entry in std::fs::read_dir(&saves_dir).unwrap() {
+        let file = std::fs::File::options()
+            .write(true)
+            .open(entry.unwrap().path())
+            .unwrap();
+        file.set_modified(std::time::SystemTime::now() - std::time::Duration::from_secs(7200))
+            .unwrap();
+    }
+    ferric::saves::sweep(&app.pool, &app.config(), &app.stores())
+        .await
+        .unwrap();
+    assert_eq!(count_files(&saves_dir), 0);
 }
 
 #[rocket::async_test]
@@ -296,10 +321,7 @@ async fn players_manage_cloud_saves_on_the_web() {
     app.post_form("/games/game/saves/delete", &[("confirm", "true")])
         .await;
     assert!(cloud(&app, &token, &game_id).await["cloud"].is_null());
-    assert_eq!(
-        std::fs::read_dir(app.config().saves_dir()).unwrap().count(),
-        0
-    );
+    assert_eq!(count_files(&app.config().data_dir.join("saves")), 0);
 }
 
 #[rocket::async_test]

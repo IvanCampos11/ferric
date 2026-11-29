@@ -3,6 +3,7 @@
 
 mod artwork;
 mod auth;
+mod content;
 mod delete;
 mod library;
 mod packs;
@@ -10,6 +11,7 @@ mod pairing;
 mod playtime;
 mod saves;
 mod scan;
+mod storage;
 mod updates;
 mod uploads;
 
@@ -65,6 +67,7 @@ impl TestApp {
             libraries: vec![LibraryConfig {
                 id: "main".into(),
                 path: library.path().to_path_buf(),
+                storage: None,
             }],
             scan: ScanConfig {
                 interval_minutes: 0,
@@ -80,9 +83,13 @@ impl TestApp {
                 enabled: true,
                 max_snapshot_mib: 1,
                 keep: 3,
+                ..Default::default()
             },
-            // 3 parts for the 18-byte uploads in tests/app/uploads.rs.
-            upload_part_size: 8,
+            // Tests trigger backups themselves.
+            backup: ferric::config::BackupConfig {
+                interval_hours: 0,
+                ..Default::default()
+            },
             ..defaults
         };
         adjust(&mut config);
@@ -205,6 +212,10 @@ impl TestApp {
 
     pub fn config(&self) -> Config {
         self.config.clone()
+    }
+
+    pub fn stores(&self) -> ferric::storage::Stores {
+        ferric::storage::Stores::from_config(&self.config).unwrap()
     }
 
     pub fn library_path(&self) -> &Path {

@@ -1,7 +1,8 @@
 # Copy to ferric.toml (or point FERRIC_CONFIG / --config at it).
 # Every key is optional; the values shown are the defaults.
 
-# Where Ferric keeps its database. Back this folder up (or use `ferric backup`).
+# Where Ferric keeps its database (and, by default, saves, artwork and
+# backups: see [[storage]] below to put those on another disk or in a bucket).
 data_dir = "data"
 
 [server]
@@ -38,12 +39,53 @@ enabled = true
 max_snapshot_mib = 256
 # Snapshots kept per player and game; older ones are deleted.
 keep = 10
+# Where snapshots go: "local" (the data folder) or a [[storage]] id.
+storage = "local"
+
+[artwork]
+# Where cover art and banners go: "local" or a [[storage]] id.
+storage = "local"
+
+[backup]
+# Hours between automatic database backups (0 = off).
+interval_hours = 24
+# Backups kept; older ones are deleted.
+keep = 7
+# Where backups go. Pick a store on another machine (e.g. a bucket) so a
+# dead disk doesn't take your backups with it.
+storage = "local"
+
+# Extra places to keep data. "local" (the data folder) always exists.
+# Check them with `ferric storage check`.
+#
+# [[storage]]
+# id = "b2"
+# kind = "s3"                 # any S3-compatible provider
+# bucket = "my-ferric"
+# endpoint = "https://s3.us-west-004.backblazeb2.com"   # leave out for AWS
+# region = "us-west-004"      # default "us-east-1"
+# prefix = "ferric"           # optional folder inside the bucket
+# virtual_hosted_style = false  # bucket.endpoint URLs; some providers need it
+# allow_http = false          # true for a plain-http endpoint, e.g. MinIO on your LAN
+# redirect_downloads = true   # players download games straight from the bucket
+# Credentials: access_key_id / secret_access_key here, or better the
+# environment variables FERRIC_STORAGE_B2_ACCESS_KEY_ID and
+# FERRIC_STORAGE_B2_SECRET_ACCESS_KEY (the id in upper case).
+#
+# [[storage]]
+# id = "nas"
+# kind = "local"
+# path = "/mnt/nas/ferric"
 
 # Game libraries. Layout on disk:
 #   <path>/<Game folder>/<Version folder>/...game files...
-# Ferric only reads these folders; mount them read-only if you can.
+# Ferric only reads these folders, except when an admin uploads a version
+# from the desktop client or deletes a game together with its files. If you
+# don't use those, mount them read-only.
 # The id is stored in the database: don't rename it after importing games.
 #
 # [[library]]
 # id = "main"
 # path = "/srv/games"
+# storage = "b2"   # optional: keep this library's game files in a store
+#                  # (folders are copied in; players download from it)

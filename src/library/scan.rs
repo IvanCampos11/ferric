@@ -112,7 +112,12 @@ pub async fn unimported_versions(
             .await?
             .into_iter()
             .collect();
-    let folders = subdirs(super::game_dir(config, game)?).await?;
+    let dir = super::game_dir(config, game)?;
+    // Uploaded games live only in a store and have no folder.
+    if tokio::fs::symlink_metadata(&dir).await.is_err() {
+        return Ok(Vec::new());
+    }
+    let folders = subdirs(dir).await?;
     Ok(folders
         .into_iter()
         .filter(|folder| !imported.contains(folder))

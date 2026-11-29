@@ -142,7 +142,7 @@ async fn fetched_metadata_fills_gaps_unless_overwriting() {
         .unwrap();
     ferric::metadata::apply(
         &app.pool,
-        &app.config(),
+        &app.stores(),
         &game,
         ferric::metadata::Fetched {
             title: Some("Game: Official Edition".into()),
@@ -183,8 +183,8 @@ async fn fetched_metadata_fills_gaps_unless_overwriting() {
     let game = ferric::library::get_game(&app.pool, &game_id)
         .await
         .unwrap();
-    let config = app.config();
-    ferric::metadata::apply(&app.pool, &config, &game, fetched(), false)
+    let stores = app.stores();
+    ferric::metadata::apply(&app.pool, &stores, &game, fetched(), false)
         .await
         .unwrap();
     let game = ferric::library::get_game(&app.pool, &game_id)
@@ -205,7 +205,7 @@ async fn fetched_metadata_fills_gaps_unless_overwriting() {
     assert!(page.contains("Studio"));
 
     // An explicit re-fetch replaces them.
-    ferric::metadata::apply(&app.pool, &config, &game, fetched(), true)
+    ferric::metadata::apply(&app.pool, &stores, &game, fetched(), true)
         .await
         .unwrap();
     let game = ferric::library::get_game(&app.pool, &game_id)

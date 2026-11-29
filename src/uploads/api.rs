@@ -11,17 +11,19 @@ use rocket::{delete, get, post, put, routes, Route, State};
 use serde::Serialize;
 use time::OffsetDateTime;
 
-use super::{NewUpload, Upload};
+use super::{MissingBlob, NewUpload, Upload};
 use crate::clients::api::ClientAuth;
 use crate::error::{Error, Result};
-use crate::library;
+use crate::library::{self, content};
 use crate::state::AppState;
+use crate::util::new_id;
 
-/// The JSON body of `POST /uploads` lists every file, so it can be large.
-const MAX_CREATE_BODY_MIB: u64 = 128;
+/// The JSON body of `POST /uploads` holds the whole manifest, so it can be
+/// large (about 200 bytes per file).
+const MAX_CREATE_BODY_MIB: u64 = 256;
 
 pub fn routes() -> Vec<Route> {
-    routes![targets, create, list, status, put_part, finish, cancel]
+    routes![targets, create, list, status, put_blob, finish, cancel]
 }
 
 /// A paired client whose user is an admin.
@@ -41,28 +43,29 @@ impl<'r> FromRequest<'r> for AdminClient {
     }
 }
 
-/// `X-Ferric-Part-Sha256` on part uploads.
-pub struct PartHash(String);
-
-#[rocket::async_trait]
-impl<'r> FromRequest<'r> for PartHash {
-    type Error = ();
-
-    async fn from_request(request: &'r Request<'_>) -> request::Outcome<Self, ()> {
-        match request.headers().get_one("X-Ferric-Part-Sha256") {
-            Some(hash) => Outcome::Success(PartHash(hash.to_string())),
-            None => Outcome::Error((Status::BadRequest, ())),
-        }
-    }
-}
-
 // --------------------------------------------------------------- targets
 
 #[derive(Serialize)]
 pub struct TargetsResponse {
-    part_size: u64,
-    libraries: Vec<String>,
+    /// How to build the manifest: chunk size (must match), and the sizes
+    /// the server's indexer uses for packing small files.
+    layout: LayoutDto,
+    libraries: Vec<TargetLibrary>,
     games: Vec<TargetGame>,
+}
+
+#[derive(Serialize)]
+pub struct LayoutDto {
+    chunk_size: u64,
+    pack_threshold: u64,
+    pack_size: u64,
+}
+
+#[derive(Serialize)]
+pub struct TargetLibrary {
+    id: String,
+    /// Store the library's game files go to.
+    storage: String,
 }
 
 #[derive(Serialize)]
@@ -77,7 +80,7 @@ pub struct TargetGame {
 
 /// Where an upload can go: libraries for new games, and every game
 /// (including archived ones and ones without versions) with its existing
-/// version names.
+/// version names. Also how to build the manifest.
 #[get("/uploads/targets")]
 pub async fn targets(
     state: &State<AppState>,
@@ -100,14 +103,21 @@ pub async fn targets(
             versions,
         });
     }
+    let mut libraries = Vec::new();
+    for library in &state.config.libraries {
+        libraries.push(TargetLibrary {
+            id: library.id.clone(),
+            storage: state.stores.library(&library.id)?.id().to_string(),
+        });
+    }
+    let layout = state.config.manifest_layout;
     Ok(Json(TargetsResponse {
-        part_size: state.config.upload_part_size,
-        libraries: state
-            .config
-            .libraries
-            .iter()
-            .map(|library| library.id.clone())
-            .collect(),
+        layout: LayoutDto {
+            chunk_size: layout.chunk_size,
+            pack_threshold: layout.pack_threshold,
+            pack_size: layout.pack_size,
+        },
+        libraries,
         games,
     }))
 }
@@ -121,40 +131,38 @@ pub struct UploadResponse {
     library_id: String,
     game_folder: String,
     version_name: String,
-    total_size: u64,
-    part_size: u64,
-    part_count: u64,
+    /// Store the version goes to.
+    storage: String,
+    total_size: i64,
     file_count: i64,
-    /// Parts the server already has; send the others.
-    received_parts: Vec<u64>,
-    received_bytes: u64,
+    /// Chunks and packs the version is made of.
+    blob_count: i64,
+    /// The ones the server doesn't have yet: send exactly these.
+    missing: Vec<MissingBlob>,
+    missing_bytes: i64,
     #[serde(with = "time::serde::rfc3339")]
     created_at: OffsetDateTime,
-    /// The upload is deleted if no part arrives before this.
+    /// The upload is deleted if nothing arrives before this.
     #[serde(with = "time::serde::rfc3339")]
     expires_at: OffsetDateTime,
 }
 
 async fn response(state: &AppState, upload: Upload) -> Result<UploadResponse> {
-    let received_parts = super::received_parts(&state.pool, &upload.id).await?;
-    let received_bytes = received_parts
-        .iter()
-        .filter_map(|&part| upload.part_range(part))
-        .map(|(_, len)| len)
-        .sum();
+    let missing = super::missing(&state.pool, &upload).await?;
+    let blob_count = super::blob_count(&state.pool, &upload).await?;
     Ok(UploadResponse {
-        total_size: upload.total_size(),
-        part_size: upload.part_size(),
-        part_count: upload.part_count(),
+        missing_bytes: missing.iter().map(|blob| blob.size).sum(),
+        missing,
+        blob_count,
         expires_at: upload.expires_at(),
         id: upload.id,
         game_id: upload.game_id,
         library_id: upload.library_id,
         game_folder: upload.game_folder,
         version_name: upload.version_name,
+        storage: upload.store,
+        total_size: upload.total_size,
         file_count: upload.file_count,
-        received_parts,
-        received_bytes,
         created_at: upload.created_at,
     })
 }
@@ -206,24 +214,46 @@ pub async fn status(
     Ok(Json(response(state, upload).await?))
 }
 
-#[put("/uploads/<id>/parts/<part>", data = "<body>")]
-pub async fn put_part(
+/// One chunk or pack, named by its SHA-256. The body must be exactly its
+/// bytes; it's checked before it's stored.
+#[put("/uploads/<id>/blobs/<hash>", data = "<body>")]
+pub async fn put_blob(
     state: &State<AppState>,
     _admin: AdminClient,
-    hash: PartHash,
     id: &str,
-    part: u64,
+    hash: &str,
     body: Data<'_>,
 ) -> Result<Status> {
     let upload = super::get(&state.pool, id).await?;
-    let (_, len) = upload.part_range(part).ok_or(Error::NotFound)?;
-    let bytes = body.open(len.bytes()).into_bytes().await?;
-    if !bytes.is_complete() {
+    if !content::is_hash(hash) {
+        return Err(Error::bad_request(
+            "blobs are named by their lowercase hex SHA-256",
+        ));
+    }
+    let size = super::blob_size(&state.pool, &upload, hash)
+        .await?
+        .ok_or_else(|| Error::bad_request("this upload doesn't include that blob"))?;
+
+    tokio::fs::create_dir_all(state.config.temp_dir()).await?;
+    let temp = state
+        .config
+        .temp_dir()
+        .join(format!("blob-{}.tmp", new_id("t")));
+    let written = body.open(size.bytes()).into_file(&temp).await;
+    let complete = match written {
+        Ok(file) => file.is_complete(),
+        Err(error) => {
+            let _ = tokio::fs::remove_file(&temp).await;
+            return Err(error.into());
+        }
+    };
+    if !complete {
+        let _ = tokio::fs::remove_file(&temp).await;
         return Err(Error::bad_request(format!(
-            "part {part} must be exactly {len} bytes"
+            "this blob must be {size} bytes"
         )));
     }
-    super::write_part(state, &upload, part, bytes.into_inner(), &hash.0).await?;
+    super::put_blob(state, &upload, hash, size, &temp).await?;
     Ok(Status::NoContent)
 }
 
@@ -233,8 +263,7 @@ pub struct FinishResponse {
     version_id: String,
 }
 
-/// Move the files into the library and import the version. It is indexed in
-/// the background; poll `GET /games/{game_id}` until it's listed.
+/// Record the version. It's downloadable as soon as this returns.
 #[post("/uploads/<id>/finish")]
 pub async fn finish(
     state: &State<AppState>,
@@ -252,6 +281,6 @@ pub async fn finish(
 #[delete("/uploads/<id>")]
 pub async fn cancel(state: &State<AppState>, _admin: AdminClient, id: &str) -> Result<Status> {
     let upload = super::get(&state.pool, id).await?;
-    super::delete_upload(state, &upload).await?;
+    super::delete_upload(&state.pool, &upload).await?;
     Ok(Status::NoContent)
 }

@@ -112,6 +112,31 @@ impl ManifestFile {
     }
 }
 
+impl Manifest {
+    /// Every distinct blob (chunk or pack) the version is made of, with its
+    /// size: what a store must hold to serve it.
+    pub fn blobs(&self) -> Vec<(&str, u64)> {
+        let mut seen = std::collections::HashSet::new();
+        let mut blobs = Vec::new();
+        for file in &self.files {
+            for (index, hash) in file.chunks.iter().enumerate() {
+                if seen.insert(hash.as_str()) {
+                    let size = file
+                        .chunk_range(self.chunk_size, index)
+                        .map_or(0, |(_, len)| len);
+                    blobs.push((hash.as_str(), size));
+                }
+            }
+        }
+        for pack in &self.packs {
+            if seen.insert(pack.sha256.as_str()) {
+                blobs.push((pack.sha256.as_str(), pack.size));
+            }
+        }
+        blobs
+    }
+}
+
 /// Walk `root` and hash everything. Blocking: run it on the blocking pool.
 /// Symlinks are skipped so a manifest can never reference files outside the
 /// version folder.

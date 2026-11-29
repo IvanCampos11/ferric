@@ -64,7 +64,7 @@ pub async fn delete_all(
             Error::bad_request("Tick the box to confirm deleting your cloud saves."),
         );
     }
-    let removed = super::delete_all(&state.pool, &state.config, &user.id, &game.id).await?;
+    let removed = super::delete_all(&state.pool, &state.stores, &user.id, &game.id).await?;
     flash_success(
         back,
         format!(

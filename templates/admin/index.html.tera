@@ -35,7 +35,7 @@
     You can also copy folders straight into a library folder on the server.</p>
   {% if uploads | length > 0 %}
   <div class="table-wrap"><table>
-    <thead><tr><th>Upload</th><th>By</th><th>Progress</th><th>Last activity</th><th></th></tr></thead>
+    <thead><tr><th>Upload</th><th>By</th><th>Still needed</th><th>Last activity</th><th></th></tr></thead>
     <tbody>
     {% for upload in uploads %}
       <tr>
@@ -43,7 +43,8 @@
           <span class="muted">{{ upload.version_name }}</span>
           {% if not upload.existing_title %}<span class="tag">new game</span>{% endif %}</td>
         <td>{{ upload.username | default(value="deleted user") }}</td>
-        <td>{{ upload.percent }}% <span class="muted">of {{ upload.total_size | bytes }}</span></td>
+        <td>{% if upload.missing_bytes > 0 %}{{ upload.missing_bytes | bytes }} to go{% else %}all received{% endif %}
+          <span class="muted">of {{ upload.total_size | bytes }}</span></td>
         <td>{{ upload.updated_at | datetime }}</td>
         <td><form method="post" action="/admin/uploads/{{ upload.id }}/cancel" class="inline"><button type="submit" class="small danger">Cancel</button></form></td>
       </tr>

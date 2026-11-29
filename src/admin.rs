@@ -33,6 +33,8 @@ pub fn routes() -> Vec<Route> {
         update_version,
         make_current,
         rescan_version,
+        free_version_folder,
+        retry_copy,
         delete_version,
         create_invite,
         delete_invite,
@@ -85,6 +87,18 @@ pub async fn dashboard(
             flash: flash_view(flash),
         },
     ))
+}
+
+#[derive(serde::Serialize)]
+struct AdminVersionRow {
+    #[serde(flatten)]
+    version: library::Version,
+    /// Where the files are served from, in words.
+    files: String,
+    has_folder: bool,
+    /// Files are in a store and also still in the folder.
+    can_free: bool,
+    can_retry_copy: bool,
 }
 
 #[derive(serde::Serialize)]
@@ -145,7 +159,36 @@ pub async fn game_page(
     flash: Option<FlashMessage<'_>>,
 ) -> Result<Template> {
     let game = library::get_game(&state.pool, id).await?;
-    let versions = library::list_versions(&state.pool, id).await?;
+    let library_storage = state
+        .config
+        .library(&game.library_id)
+        .and_then(|library| library.storage.clone());
+    let mut versions = Vec::new();
+    for version in library::list_versions(&state.pool, id).await? {
+        let has_folder = match library::version_dir(&state.config, &game, &version.name) {
+            Ok(dir) => scan::is_real_dir(&dir).await,
+            Err(_) => false,
+        };
+        let files = match (
+            &version.content_store,
+            &version.content_error,
+            &library_storage,
+        ) {
+            (Some(store), _, _) => format!("in storage {store}"),
+            (None, Some(_), Some(store)) => format!("copy to {store} failed"),
+            (None, None, Some(store)) if version.is_ready() => format!("copying to {store}…"),
+            _ => "in its folder".to_string(),
+        };
+        versions.push(AdminVersionRow {
+            can_free: version.content_store.is_some() && has_folder,
+            can_retry_copy: version.content_store.is_none()
+                && version.content_error.is_some()
+                && library_storage.is_some(),
+            has_folder,
+            files,
+            version,
+        });
+    }
     let (unimported, scan_error) =
         match scan::unimported_versions(&state.pool, &state.config, &game).await {
             Ok(folders) => (folders, None),
@@ -298,11 +341,11 @@ pub async fn upload_images(
             continue;
         };
         let bytes = read_upload(file).await?;
-        let name = match assets::store_image(&state.config, &bytes).await {
+        let name = match assets::store_image(&state.stores, &bytes).await {
             Ok(name) => name,
             Err(error) => return flash_error(back, error),
         };
-        library::set_game_image(&state.pool, &state.config, id, kind, Some(&name)).await?;
+        library::set_game_image(&state.pool, &state.stores, id, kind, Some(&name)).await?;
         changed += 1;
     }
     if changed == 0 {
@@ -319,7 +362,7 @@ pub async fn remove_image(
     kind: &str,
 ) -> FormResult {
     let kind = ImageKind::parse(kind).ok_or(Error::NotFound)?;
-    library::set_game_image(&state.pool, &state.config, id, kind, None).await?;
+    library::set_game_image(&state.pool, &state.stores, id, kind, None).await?;
     flash_success(uri!(game_page(id = id)).to_string(), "Image removed.")
 }
 
@@ -363,8 +406,14 @@ pub async fn delete_game(
             )),
         );
     }
-    if let Err(error) =
-        library::delete_game(&state.pool, &state.config, id, form.delete_files).await
+    if let Err(error) = library::delete_game(
+        &state.pool,
+        &state.config,
+        &state.stores,
+        id,
+        form.delete_files,
+    )
+    .await
     {
         // The game may already be gone (files failed to delete): go home.
         return flash_error("/admin", error);
@@ -380,7 +429,7 @@ pub async fn delete_game(
 #[post("/admin/uploads/<id>/cancel")]
 pub async fn cancel_upload(state: &State<AppState>, _admin: AdminUser, id: &str) -> FormResult {
     let upload = crate::uploads::get(&state.pool, id).await?;
-    crate::uploads::delete_upload(state, &upload).await?;
+    crate::uploads::delete_upload(&state.pool, &upload).await?;
     flash_success(
         "/admin",
         format!(
@@ -508,11 +557,65 @@ pub async fn make_current(state: &State<AppState>, _admin: AdminUser, id: &str) 
 #[post("/admin/versions/<id>/rescan")]
 pub async fn rescan_version(state: &State<AppState>, _admin: AdminUser, id: &str) -> FormResult {
     let version = library::get_version(&state.pool, id).await?;
+    let game = library::get_game(&state.pool, &version.game_id).await?;
+    let back = uri!(game_page(id = &version.game_id)).to_string();
+    let dir = library::version_dir(&state.config, &game, &version.name)?;
+    if !scan::is_real_dir(&dir).await {
+        return flash_error(
+            back,
+            Error::bad_request(
+                "This version has no folder to re-index: its files are only in storage.",
+            ),
+        );
+    }
     library::mark_manifest_pending(&state.pool, id).await?;
     state.manifests.enqueue(id);
     flash_success(
         uri!(game_page(id = &version.game_id)).to_string(),
         format!("Re-indexing \"{}\"…", version.name),
+    )
+}
+
+/// Delete a version's folder once its files are safely in a store.
+#[post("/admin/versions/<id>/free")]
+pub async fn free_version_folder(
+    state: &State<AppState>,
+    _admin: AdminUser,
+    id: &str,
+) -> FormResult {
+    let version = library::get_version(&state.pool, id).await?;
+    let back = uri!(game_page(id = &version.game_id)).to_string();
+    let Some(store) = &version.content_store else {
+        return flash_error(
+            back,
+            Error::bad_request("This version is served from its folder; it can't be removed."),
+        );
+    };
+    let game = library::get_game(&state.pool, &version.game_id).await?;
+    let dir = library::version_dir(&state.config, &game, &version.name)?;
+    if scan::is_real_dir(&dir).await {
+        tokio::fs::remove_dir_all(&dir).await?;
+    }
+    flash_success(
+        back,
+        format!(
+            "Deleted the folder of \"{}\". Players keep downloading it from storage {store}.",
+            version.name
+        ),
+    )
+}
+
+#[post("/admin/versions/<id>/copy")]
+pub async fn retry_copy(state: &State<AppState>, _admin: AdminUser, id: &str) -> FormResult {
+    let version = library::get_version(&state.pool, id).await?;
+    sqlx::query("UPDATE game_versions SET content_error = NULL WHERE id = ?")
+        .bind(id)
+        .execute(&state.pool)
+        .await?;
+    state.manifests.enqueue_ingest(id);
+    flash_success(
+        uri!(game_page(id = &version.game_id)).to_string(),
+        format!("Copying \"{}\" into storage again…", version.name),
     )
 }
 

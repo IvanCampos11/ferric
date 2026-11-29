@@ -21,6 +21,7 @@ use crate::assets;
 use crate::config::Config;
 use crate::error::Result;
 use crate::library::{self, Game, ImageKind, SaveLocation};
+use crate::storage::Stores;
 use crate::util::now;
 
 const USER_AGENT: &str = concat!(
@@ -71,7 +72,7 @@ impl MetadataQueue {
 }
 
 /// Start the worker (if enabled) and resume lookups left pending.
-pub async fn start(pool: SqlitePool, config: Arc<Config>) -> Result<MetadataQueue> {
+pub async fn start(pool: SqlitePool, config: Arc<Config>, stores: Stores) -> Result<MetadataQueue> {
     if !config.metadata.enabled {
         return Ok(MetadataQueue::disabled());
     }
@@ -95,7 +96,7 @@ pub async fn start(pool: SqlitePool, config: Arc<Config>) -> Result<MetadataQueu
 
     tokio::spawn(async move {
         while let Some(job) = receiver.recv().await {
-            if let Err(error) = run(&http, &pool, &config, &job).await {
+            if let Err(error) = run(&http, &pool, &stores, &job).await {
                 tracing::error!(game_id = %job.game_id, %error, "metadata job failed");
             }
             tokio::time::sleep(PAUSE_BETWEEN_JOBS).await;
@@ -107,7 +108,7 @@ pub async fn start(pool: SqlitePool, config: Arc<Config>) -> Result<MetadataQueu
     })
 }
 
-async fn run(http: &reqwest::Client, pool: &SqlitePool, config: &Config, job: &Job) -> Result<()> {
+async fn run(http: &reqwest::Client, pool: &SqlitePool, stores: &Stores, job: &Job) -> Result<()> {
     let game = match library::get_game(pool, &job.game_id).await {
         Ok(game) => game,
         Err(crate::error::Error::NotFound) => return Ok(()),
@@ -115,7 +116,7 @@ async fn run(http: &reqwest::Client, pool: &SqlitePool, config: &Config, job: &J
     };
     match fetch(http, &game).await {
         Ok(Some(fetched)) => {
-            apply(pool, config, &game, fetched, job.overwrite).await?;
+            apply(pool, stores, &game, fetched, job.overwrite).await?;
             library::set_metadata_status(pool, &game.id, "done", None).await?;
             tracing::info!(game = %game.title, "metadata updated");
         }
@@ -228,9 +229,18 @@ async fn download_image(http: &reqwest::Client, url: &str) -> Option<Vec<u8>> {
     {
         return None;
     }
-    let bytes = response.bytes().await.ok()?;
-    (bytes.len() <= assets::MAX_IMAGE_BYTES && assets::sniff_extension(&bytes).is_some())
-        .then(|| bytes.to_vec())
+    // Read piece by piece and give up past the limit, even if the server
+    // didn't say how big the image is.
+    let mut response = response;
+    let mut bytes = Vec::new();
+    while let Some(piece) = response.chunk().await.ok()? {
+        if bytes.len() + piece.len() > assets::MAX_IMAGE_BYTES {
+            tracing::debug!(%url, "image is too large");
+            return None;
+        }
+        bytes.extend_from_slice(&piece);
+    }
+    assets::sniff_extension(&bytes).is_some().then_some(bytes)
 }
 
 fn pick(existing: &Option<String>, fetched: Option<String>, overwrite: bool) -> Option<String> {
@@ -245,7 +255,7 @@ fn pick(existing: &Option<String>, fetched: Option<String>, overwrite: bool) -> 
 /// so manual edits survive automatic lookups.
 pub async fn apply(
     pool: &SqlitePool,
-    config: &Config,
+    stores: &Stores,
     game: &Game,
     fetched: Fetched,
     overwrite: bool,
@@ -303,8 +313,8 @@ pub async fn apply(
         if !overwrite && current.is_some() {
             continue;
         }
-        match assets::store_image(config, &bytes).await {
-            Ok(name) => library::set_game_image(pool, config, &game.id, kind, Some(&name)).await?,
+        match assets::store_image(stores, &bytes).await {
+            Ok(name) => library::set_game_image(pool, stores, &game.id, kind, Some(&name)).await?,
             Err(error) => tracing::warn!(game = %game.title, %error, "could not store artwork"),
         }
     }

@@ -36,6 +36,11 @@ pub struct Config {
     pub scan: ScanConfig,
     pub metadata: MetadataConfig,
     pub saves: SavesConfig,
+    pub artwork: ArtworkConfig,
+    pub backup: BackupConfig,
+    /// Extra places to keep data: local folders or S3-compatible buckets.
+    /// The built-in store `local` (the data directory) always exists.
+    pub storage: Vec<StorageConfig>,
     /// Game library folders. Layout: `<path>/<game folder>/<version folder>/...`
     #[serde(rename = "library")]
     pub libraries: Vec<LibraryConfig>,
@@ -44,9 +49,6 @@ pub struct Config {
     /// Tests shrink it.
     #[serde(skip)]
     pub manifest_layout: crate::library::manifest::Layout,
-    /// Size of upload parts sent by desktop clients. Tests shrink it.
-    #[serde(skip)]
-    pub upload_part_size: u64,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -101,6 +103,8 @@ pub struct SavesConfig {
     pub max_snapshot_mib: u64,
     /// Snapshots kept per player and game; older ones are deleted.
     pub keep: u32,
+    /// Store new snapshots here (a `[[storage]]` id, or `local`).
+    pub storage: String,
 }
 
 impl Default for SavesConfig {
@@ -109,7 +113,110 @@ impl Default for SavesConfig {
             enabled: true,
             max_snapshot_mib: 256,
             keep: 10,
+            storage: crate::storage::LOCAL.into(),
         }
+    }
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct ArtworkConfig {
+    /// Store cover art and banners here (a `[[storage]]` id, or `local`).
+    pub storage: String,
+}
+
+impl Default for ArtworkConfig {
+    fn default() -> Self {
+        Self {
+            storage: crate::storage::LOCAL.into(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct BackupConfig {
+    /// Hours between automatic database backups. 0 turns them off.
+    pub interval_hours: u64,
+    /// Automatic backups kept; older ones are deleted.
+    pub keep: u32,
+    /// Store backups here (a `[[storage]]` id, or `local`). Pick a store on
+    /// another machine (e.g. a bucket) so a dead disk doesn't take both.
+    pub storage: String,
+}
+
+impl Default for BackupConfig {
+    fn default() -> Self {
+        Self {
+            interval_hours: 24,
+            keep: 7,
+            storage: crate::storage::LOCAL.into(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum StorageKind {
+    Local,
+    S3,
+}
+
+/// One `[[storage]]` entry.
+#[derive(Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct StorageConfig {
+    /// Name other settings refer to. Don't rename it while it holds data.
+    pub id: String,
+    pub kind: StorageKind,
+    /// `local`: the folder to use.
+    pub path: Option<PathBuf>,
+    /// `s3`: bucket name.
+    pub bucket: Option<String>,
+    /// `s3`: region (default `us-east-1`; many providers ignore it).
+    pub region: Option<String>,
+    /// `s3`: endpoint URL for providers other than AWS, e.g.
+    /// `https://s3.us-west-004.backblazeb2.com`.
+    pub endpoint: Option<String>,
+    /// `s3`: credentials. Prefer the environment variables
+    /// `FERRIC_STORAGE_<ID>_ACCESS_KEY_ID` / `..._SECRET_ACCESS_KEY`.
+    pub access_key_id: Option<String>,
+    pub secret_access_key: Option<String>,
+    /// `s3`: keep Ferric's objects under this folder of the bucket.
+    pub prefix: Option<String>,
+    /// `s3`: `bucket.endpoint/key` URLs instead of `endpoint/bucket/key`.
+    #[serde(default)]
+    pub virtual_hosted_style: bool,
+    /// `s3`: allow a plain `http://` endpoint (e.g. MinIO on your LAN).
+    #[serde(default)]
+    pub allow_http: bool,
+    /// `s3`: send players straight to the bucket (short-lived signed links)
+    /// for game downloads, so the bytes don't pass through this server.
+    /// Turn off if players can't reach the endpoint (e.g. a LAN-only MinIO).
+    #[serde(default = "default_true")]
+    pub redirect_downloads: bool,
+}
+
+fn default_true() -> bool {
+    true
+}
+
+impl std::fmt::Debug for StorageConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("StorageConfig")
+            .field("id", &self.id)
+            .field("kind", &self.kind)
+            .field("path", &self.path)
+            .field("bucket", &self.bucket)
+            .field("region", &self.region)
+            .field("endpoint", &self.endpoint)
+            .field("prefix", &self.prefix)
+            .field("redirect_downloads", &self.redirect_downloads)
+            .field(
+                "credentials",
+                &self.secret_access_key.as_ref().map(|_| "<redacted>"),
+            )
+            .finish()
     }
 }
 
@@ -125,7 +232,14 @@ pub struct LibraryConfig {
     /// Stable identifier stored in the database. Don't change it once games
     /// have been imported from this library.
     pub id: String,
+    /// Folder of game folders. With `storage` set it is only where new
+    /// games are imported from (and can be empty).
     pub path: PathBuf,
+    /// Keep this library's game files in a store (a `[[storage]]` id):
+    /// imported folders are copied in, uploads go straight there, and
+    /// players download from it. Without it, games are served from their
+    /// folders and uploads are kept in a hidden folder inside `path`.
+    pub storage: Option<String>,
 }
 
 impl Default for Config {
@@ -137,9 +251,11 @@ impl Default for Config {
             scan: ScanConfig::default(),
             metadata: MetadataConfig::default(),
             saves: SavesConfig::default(),
+            artwork: ArtworkConfig::default(),
+            backup: BackupConfig::default(),
+            storage: Vec::new(),
             libraries: Vec::new(),
             manifest_layout: crate::library::manifest::Layout::default(),
-            upload_part_size: crate::uploads::DEFAULT_PART_SIZE,
         }
     }
 }
@@ -227,6 +343,17 @@ impl Config {
         if let Ok(value) = std::env::var("FERRIC_PUBLIC_URL") {
             self.server.public_url = value;
         }
+        // Keep bucket credentials out of the config file if you like:
+        // FERRIC_STORAGE_<ID>_ACCESS_KEY_ID / FERRIC_STORAGE_<ID>_SECRET_ACCESS_KEY
+        for storage in &mut self.storage {
+            let name = storage.id.to_ascii_uppercase().replace('-', "_");
+            if let Ok(value) = std::env::var(format!("FERRIC_STORAGE_{name}_ACCESS_KEY_ID")) {
+                storage.access_key_id = Some(value);
+            }
+            if let Ok(value) = std::env::var(format!("FERRIC_STORAGE_{name}_SECRET_ACCESS_KEY")) {
+                storage.secret_access_key = Some(value);
+            }
+        }
         Ok(())
     }
 
@@ -251,6 +378,8 @@ impl Config {
             ));
         }
 
+        self.validate_storage()?;
+
         let mut seen = HashSet::new();
         for library in &self.libraries {
             let valid_id = !library.id.is_empty()
@@ -274,17 +403,92 @@ impl Config {
         Ok(())
     }
 
+    fn validate_storage(&self) -> Result<(), ConfigError> {
+        let mut ids = HashSet::from([crate::storage::LOCAL]);
+        for storage in &self.storage {
+            let valid_id = !storage.id.is_empty()
+                && storage
+                    .id
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_');
+            if !valid_id {
+                return Err(ConfigError::Invalid(format!(
+                    "storage id {:?} must be non-empty and contain only letters, digits, '-' or '_'",
+                    storage.id
+                )));
+            }
+            if !ids.insert(storage.id.as_str()) {
+                return Err(ConfigError::Invalid(format!(
+                    "storage id {:?} is used more than once (\"local\" is built in)",
+                    storage.id
+                )));
+            }
+            if storage.id.starts_with(crate::storage::LIBRARY_STORE_PREFIX) {
+                return Err(ConfigError::Invalid(format!(
+                    "storage id {:?}: ids starting with {:?} are reserved",
+                    storage.id,
+                    crate::storage::LIBRARY_STORE_PREFIX
+                )));
+            }
+            let problem = match storage.kind {
+                StorageKind::Local if storage.path.is_none() => {
+                    Some("a local storage needs `path`")
+                }
+                StorageKind::S3 if storage.bucket.is_none() => Some("an s3 storage needs `bucket`"),
+                StorageKind::S3
+                    if storage
+                        .endpoint
+                        .as_deref()
+                        .is_some_and(|endpoint| endpoint.starts_with("http://"))
+                        && !storage.allow_http =>
+                {
+                    Some("the endpoint is plain http://; set allow_http = true if that's intended")
+                }
+                _ => None,
+            };
+            if let Some(problem) = problem {
+                return Err(ConfigError::Invalid(format!(
+                    "storage {:?}: {problem}",
+                    storage.id
+                )));
+            }
+        }
+        for (setting, id) in [
+            ("saves.storage", &self.saves.storage),
+            ("artwork.storage", &self.artwork.storage),
+            ("backup.storage", &self.backup.storage),
+        ] {
+            if !ids.contains(id.as_str()) {
+                return Err(ConfigError::Invalid(format!(
+                    "{setting} = {id:?}, but there is no [[storage]] with that id"
+                )));
+            }
+        }
+        for library in &self.libraries {
+            if let Some(id) = &library.storage {
+                if !ids.contains(id.as_str()) {
+                    return Err(ConfigError::Invalid(format!(
+                        "library {:?} uses storage {id:?}, but there is no [[storage]] with that id",
+                        library.id
+                    )));
+                }
+            }
+        }
+        if self.backup.keep < 1 {
+            return Err(ConfigError::Invalid(
+                "backup.keep must be at least 1".into(),
+            ));
+        }
+        Ok(())
+    }
+
     pub fn database_path(&self) -> PathBuf {
         self.data_dir.join("ferric.db")
     }
 
-    /// Where cover art and other images are stored.
-    pub fn assets_dir(&self) -> PathBuf {
-        self.data_dir.join("assets")
-    }
-
-    pub fn saves_dir(&self) -> PathBuf {
-        self.data_dir.join("saves")
+    /// Scratch space for files on their way into a store.
+    pub fn temp_dir(&self) -> PathBuf {
+        self.data_dir.join("tmp")
     }
 
     pub fn secure_cookies(&self) -> bool {
@@ -345,6 +549,47 @@ mod tests {
         )
         .unwrap();
         assert!(config.validate().is_err());
+    }
+
+    #[test]
+    fn storage_entries_are_validated() {
+        let mut config = Config::from_toml(
+            r#"
+            [saves]
+            storage = "b2"
+            [backup]
+            storage = "nas"
+
+            [[storage]]
+            id = "b2"
+            kind = "s3"
+            bucket = "games"
+            endpoint = "https://s3.us-west-004.backblazeb2.com"
+            secret_access_key = "very-secret"
+
+            [[storage]]
+            id = "nas"
+            kind = "local"
+            path = "/mnt/nas/ferric"
+            "#,
+        )
+        .unwrap();
+        config.validate().unwrap();
+        assert_eq!(config.artwork.storage, "local");
+        // Secrets never show up in debug output (e.g. logs).
+        assert!(!format!("{config:?}").contains("very-secret"));
+
+        for bad in [
+            "[saves]\nstorage = \"missing\"",
+            "[[storage]]\nid = \"local\"\nkind = \"local\"\npath = \"/x\"",
+            "[[storage]]\nid = \"x\"\nkind = \"local\"",
+            "[[storage]]\nid = \"x\"\nkind = \"s3\"",
+            "[[storage]]\nid = \"x\"\nkind = \"s3\"\nbucket = \"b\"\nendpoint = \"http://minio:9000\"",
+            "[[storage]]\nid = \"bad id\"\nkind = \"local\"\npath = \"/x\"",
+        ] {
+            let mut config = Config::from_toml(bad).unwrap();
+            assert!(config.validate().is_err(), "{bad}");
+        }
     }
 
     #[test]

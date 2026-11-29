@@ -2,12 +2,12 @@
 //! See `docs/client-api.md` ("Cloud saves").
 
 use rocket::data::{Data, ToByteUnit};
-use rocket::fs::NamedFile;
-use rocket::http::{ContentType, Header, Status};
+use rocket::http::{ContentType, Status};
 use rocket::outcome::Outcome;
 use rocket::request::{self, FromRequest, Request};
+use rocket::response::{self, Responder, Response};
 use rocket::serde::json::Json;
-use rocket::{delete, get, post, routes, Responder, Route, State};
+use rocket::{delete, get, post, routes, Route, State};
 use serde::Serialize;
 
 use super::{NewSnapshot, Snapshot, Stored};
@@ -15,6 +15,7 @@ use crate::clients::api::{visible_game, ClientAuth};
 use crate::error::{Error, Result};
 use crate::library::Platform;
 use crate::state::AppState;
+use crate::storage::SizedReader;
 
 pub fn routes() -> Vec<Route> {
     routes![list, upload, download, delete_all]
@@ -91,7 +92,7 @@ pub async fn upload(
         .ok_or_else(|| Error::bad_request("platform must be windows, linux or macos"))?;
     let config = &state.config;
 
-    tokio::fs::create_dir_all(config.saves_dir()).await?;
+    tokio::fs::create_dir_all(config.temp_dir()).await?;
     let temp = super::temp_path(config);
     let limit = config.saves.max_snapshot_bytes();
     let written = body.open(limit.bytes()).into_file(&temp).await;
@@ -113,6 +114,7 @@ pub async fn upload(
     let stored = super::store(
         &state.pool,
         config,
+        &state.stores,
         &temp,
         NewSnapshot {
             user_id: &auth.user.id,
@@ -132,23 +134,29 @@ pub async fn upload(
     })
 }
 
-#[derive(Responder)]
+/// A snapshot's zip, streamed from its store with an exact length.
 pub struct SaveFile {
-    file: NamedFile,
-    content_type: ContentType,
-    sha256: Header<'static>,
-    cache: Header<'static>,
+    body: SizedReader,
+    sha256: String,
+}
+
+impl<'r> Responder<'r, 'static> for SaveFile {
+    fn respond_to(self, _: &'r Request<'_>) -> response::Result<'static> {
+        let length = self.body.len();
+        Response::build()
+            .header(ContentType::ZIP)
+            .raw_header("X-Ferric-Save-Sha256", self.sha256)
+            .raw_header("Cache-Control", "private, no-store")
+            .sized_body(usize::try_from(length).ok(), self.body)
+            .max_chunk_size(1024 * 1024)
+            .ok()
+    }
 }
 
 pub async fn open_snapshot(state: &AppState, snapshot: &Snapshot) -> Result<SaveFile> {
-    let file = NamedFile::open(super::snapshot_path(&state.config, &snapshot.id))
-        .await
-        .map_err(|_| Error::NotFound)?;
     Ok(SaveFile {
-        file,
-        content_type: ContentType::ZIP,
-        sha256: Header::new("X-Ferric-Save-Sha256", snapshot.sha256.clone()),
-        cache: Header::new("Cache-Control", "private, no-store"),
+        body: super::open(&state.stores, snapshot).await?,
+        sha256: snapshot.sha256.clone(),
     })
 }
 
@@ -167,6 +175,6 @@ pub async fn delete_all(
     game_id: &str,
 ) -> Result<Status> {
     ensure_enabled(state)?;
-    super::delete_all(&state.pool, &state.config, &auth.user.id, game_id).await?;
+    super::delete_all(&state.pool, &state.stores, &auth.user.id, game_id).await?;
     Ok(Status::NoContent)
 }

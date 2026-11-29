@@ -4,24 +4,23 @@
 use rocket::http::{ContentType, Status};
 use rocket::outcome::Outcome;
 use rocket::request::{self, FromRequest, Request};
-use rocket::response::{self, Responder, Response};
+use rocket::response::{self, Redirect, Responder, Response};
 use rocket::serde::json::Json;
 use rocket::{get, post, routes, Route, State};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
-use std::pin::Pin;
 use std::sync::Arc;
-use std::task::{Context, Poll};
 use time::OffsetDateTime;
-use tokio::io::{AsyncRead, AsyncReadExt, AsyncSeek, AsyncSeekExt, ReadBuf};
 
 use super::{Client, PollOutcome, POLL_INTERVAL_SECONDS};
 use crate::assets;
 use crate::auth::User;
 use crate::error::{Error, Result};
+use crate::library::content::{self, Served};
 use crate::library::{self, manifest::Manifest, Game, SaveLocation, Version};
 use crate::rate_limit::ClientIp;
 use crate::state::AppState;
+use crate::storage::SizedReader;
 use crate::util::format_user_code;
 
 pub fn routes() -> Vec<Route> {
@@ -374,92 +373,54 @@ pub async fn version_delta(
     }))
 }
 
-/// How much of a chunk is read from disk and handed to hyper at once.
-const CHUNK_STREAM_BUFFER: usize = 1024 * 1024;
+/// How much of a body is read and handed to hyper at once. Rocket's default
+/// (4 KiB) capped a single download at ~130 MiB/s even on loopback.
+const STREAM_BUFFER: usize = 1024 * 1024;
 
-/// One chunk of one file, streamed from disk with an exact Content-Length.
-pub struct ChunkBody {
-    reader: ChunkReader,
-    sha256: String,
+/// One chunk or pack: streamed with an exact Content-Length and its hash, or
+/// a redirect straight to the bucket that holds it.
+pub enum Download {
+    Body {
+        body: SizedReader,
+        sha256: String,
+        kind: &'static str,
+    },
+    Redirect(String),
 }
 
-impl<'r> Responder<'r, 'static> for ChunkBody {
-    fn respond_to(self, _: &'r Request<'_>) -> response::Result<'static> {
-        let length = self.reader.length;
-        Response::build()
-            .header(ContentType::Binary)
-            .raw_header("X-Ferric-Chunk-Sha256", self.sha256)
-            .raw_header("X-Ferric-Chunk-Length", length.to_string())
-            .raw_header("Cache-Control", "private, no-store")
-            .sized_body(usize::try_from(length).ok(), self.reader)
-            // Rocket streams bodies 4 KiB at a time by default, and each read
-            // of a tokio File is a hop to the blocking pool: that capped a
-            // single download at ~130 MiB/s even on loopback.
-            .max_chunk_size(CHUNK_STREAM_BUFFER)
-            .ok()
-    }
-}
-
-/// Reads exactly `length` bytes from an already-positioned file.
-///
-/// Rocket's sized bodies must be seekable; this only supports the "where am
-/// I / how long am I" seeks used to measure a body, and errors on anything
-/// that would actually move, rather than pretending to.
-pub struct ChunkReader {
-    inner: tokio::io::Take<tokio::fs::File>,
-    length: u64,
-    position: u64,
-    seek_target: u64,
-}
-
-impl ChunkReader {
-    fn new(file: tokio::fs::File, length: u64) -> Self {
-        Self {
-            inner: file.take(length),
-            length,
-            position: 0,
-            seek_target: 0,
+impl Download {
+    fn new(served: Served, sha256: &str, kind: &'static str) -> Self {
+        match served {
+            Served::Body(body) => Download::Body {
+                body,
+                sha256: sha256.to_string(),
+                kind,
+            },
+            Served::Redirect(url) => Download::Redirect(url),
         }
     }
 }
 
-impl AsyncRead for ChunkReader {
-    fn poll_read(
-        mut self: Pin<&mut Self>,
-        cx: &mut Context<'_>,
-        buf: &mut ReadBuf<'_>,
-    ) -> Poll<std::io::Result<()>> {
-        let before = buf.filled().len();
-        let result = Pin::new(&mut self.inner).poll_read(cx, buf);
-        if let Poll::Ready(Ok(())) = result {
-            self.position += (buf.filled().len() - before) as u64;
-        }
-        result
-    }
-}
-
-impl AsyncSeek for ChunkReader {
-    fn start_seek(mut self: Pin<&mut Self>, target: std::io::SeekFrom) -> std::io::Result<()> {
-        let resolved = match target {
-            std::io::SeekFrom::Start(offset) => Some(offset),
-            std::io::SeekFrom::Current(delta) => self.position.checked_add_signed(delta),
-            std::io::SeekFrom::End(delta) => self.length.checked_add_signed(delta),
-        };
-        match resolved {
-            Some(offset) if offset == self.position || offset == self.length => {
-                self.seek_target = offset;
-                Ok(())
+impl<'r> Responder<'r, 'static> for Download {
+    fn respond_to(self, request: &'r Request<'_>) -> response::Result<'static> {
+        match self {
+            Download::Redirect(url) => Redirect::found(url).respond_to(request),
+            Download::Body { body, sha256, kind } => {
+                let length = body.len();
+                let mut response = Response::build();
+                response
+                    .header(ContentType::Binary)
+                    .raw_header(format!("X-Ferric-{kind}-Sha256"), sha256)
+                    .raw_header("Cache-Control", "private, no-store");
+                if kind == "Chunk" {
+                    response.raw_header("X-Ferric-Chunk-Length", length.to_string());
+                }
+                response
+                    .sized_body(usize::try_from(length).ok(), body)
+                    .max_chunk_size(STREAM_BUFFER)
+                    .ok()
             }
-            _ => Err(std::io::Error::new(
-                std::io::ErrorKind::Unsupported,
-                "chunk bodies can't seek",
-            )),
         }
-    }
-
-    fn poll_complete(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<std::io::Result<u64>> {
-        // Measuring seeks (to the end and back) don't move the real cursor.
-        Poll::Ready(Ok(self.seek_target))
     }
 }
 
@@ -470,51 +431,21 @@ pub async fn chunk(
     id: &str,
     file_index: usize,
     chunk_index: usize,
-) -> Result<ChunkBody> {
+) -> Result<Download> {
     let (game, version, manifest) = downloadable(state, id).await?;
-    let entry = manifest.files.get(file_index).ok_or(Error::NotFound)?;
-    let (offset, length) = entry
-        .chunk_range(manifest.chunk_size, chunk_index)
-        .ok_or(Error::NotFound)?;
-
-    let root = library::version_dir(&state.config, &game, &version.name)?;
-    let path = library::manifest::resolve(&root, &entry.path)
-        .ok_or_else(|| Error::Internal("manifest contains an unsafe path".into()))?;
-
-    // Refuse symlinks and files that changed since the manifest was built.
-    let metadata = tokio::fs::symlink_metadata(&path)
-        .await
-        .map_err(|_| stale())?;
-    if !metadata.is_file() || metadata.len() != entry.size {
-        return Err(stale());
-    }
-
-    let mut file = tokio::fs::File::open(&path).await?;
-    file.seek(std::io::SeekFrom::Start(offset)).await?;
-    Ok(ChunkBody {
-        reader: ChunkReader::new(file, length),
-        sha256: entry.chunks[chunk_index].clone(),
-    })
-}
-
-/// Several small files, concatenated. Packs are capped at
-/// `Layout::pack_size` (16 MiB), so they're simply read into memory.
-pub struct PackBody {
-    bytes: Vec<u8>,
-    sha256: String,
-}
-
-impl<'r> Responder<'r, 'static> for PackBody {
-    fn respond_to(self, _: &'r Request<'_>) -> response::Result<'static> {
-        let length = self.bytes.len();
-        Response::build()
-            .header(ContentType::Binary)
-            .raw_header("X-Ferric-Pack-Sha256", self.sha256)
-            .raw_header("Cache-Control", "private, no-store")
-            .sized_body(length, std::io::Cursor::new(self.bytes))
-            .max_chunk_size(CHUNK_STREAM_BUFFER)
-            .ok()
-    }
+    let file = manifest.files.get(file_index).ok_or(Error::NotFound)?;
+    let hash = file.chunks.get(chunk_index).ok_or(Error::NotFound)?;
+    let served = content::serve_chunk(
+        &state.config,
+        &state.stores,
+        &game,
+        &version,
+        file,
+        manifest.chunk_size,
+        chunk_index,
+    )
+    .await?;
+    Ok(Download::new(served, hash, "Chunk"))
 }
 
 #[get("/versions/<id>/packs/<pack_index>")]
@@ -523,54 +454,19 @@ pub async fn pack(
     _auth: ClientAuth,
     id: &str,
     pack_index: usize,
-) -> Result<PackBody> {
+) -> Result<Download> {
     let (game, version, manifest) = downloadable(state, id).await?;
     let pack = manifest.packs.get(pack_index).ok_or(Error::NotFound)?;
-    let root = library::version_dir(&state.config, &game, &version.name)?;
-
-    let mut members = Vec::with_capacity(pack.files.len());
-    for &index in &pack.files {
-        let entry = manifest
-            .files
-            .get(index)
-            .ok_or_else(|| Error::Internal("pack lists a missing file".into()))?;
-        let path = library::manifest::resolve(&root, &entry.path)
-            .ok_or_else(|| Error::Internal("manifest contains an unsafe path".into()))?;
-        members.push((path, entry.size));
-    }
-    let size = pack.size;
-    let bytes = tokio::task::spawn_blocking(move || read_pack(&members, size))
-        .await
-        .map_err(|error| Error::Internal(error.to_string()))??;
-    Ok(PackBody {
-        bytes,
-        sha256: pack.sha256.clone(),
-    })
-}
-
-/// Concatenate a pack's files, refusing symlinks and files whose size
-/// changed since the manifest was built.
-fn read_pack(members: &[(std::path::PathBuf, u64)], size: u64) -> Result<Vec<u8>> {
-    use std::io::Read;
-    let mut bytes = Vec::with_capacity(usize::try_from(size).unwrap_or(0));
-    for (path, expected) in members {
-        let metadata = std::fs::symlink_metadata(path).map_err(|_| stale())?;
-        if !metadata.is_file() || metadata.len() != *expected {
-            return Err(stale());
-        }
-        let start = bytes.len();
-        std::fs::File::open(path)?
-            .take(*expected)
-            .read_to_end(&mut bytes)?;
-        if (bytes.len() - start) as u64 != *expected {
-            return Err(stale());
-        }
-    }
-    Ok(bytes)
-}
-
-fn stale() -> Error {
-    Error::Conflict("files changed on the server since this version was indexed".into())
+    let served = content::serve_pack(
+        &state.config,
+        &state.stores,
+        &game,
+        &version,
+        &manifest,
+        pack,
+    )
+    .await?;
+    Ok(Download::new(served, &pack.sha256, "Pack"))
 }
 
 // ------------------------------------------------------------ playtime

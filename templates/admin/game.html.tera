@@ -102,7 +102,7 @@
   <p class="muted small">The <strong>current</strong> version per platform and channel is what clients install and update to.</p>
   {% if versions | length == 0 %}<p class="muted">No versions imported yet.</p>{% else %}
   <div class="table-wrap"><table>
-    <thead><tr><th>Name</th><th>Platform</th><th>Channel</th><th>Status</th><th>Size</th><th></th></tr></thead>
+    <thead><tr><th>Name</th><th>Platform</th><th>Channel</th><th>Status</th><th>Size</th><th>Files</th><th></th></tr></thead>
     <tbody>
     {% for version in versions %}
       <tr>
@@ -115,16 +115,19 @@
           {% else %}<span class="tag bad">failed</span><br><span class="muted">{{ version.manifest_error }}</span>{% endif %}
         </td>
         <td>{% if version.total_size %}{{ version.total_size | bytes }}{% endif %}</td>
+        <td>{{ version.files }}{% if version.content_error %}<br><span class="muted small">{{ version.content_error }}</span>{% endif %}</td>
         <td class="actions">
           {% if version.manifest_status == "ready" and not version.is_current %}
           <form method="post" action="/admin/versions/{{ version.id }}/current" class="inline"><button type="submit" class="small">Make current</button></form>
           {% endif %}
-          <form method="post" action="/admin/versions/{{ version.id }}/rescan" class="inline"><button type="submit" class="small secondary">Re-index</button></form>
+          {% if version.has_folder %}<form method="post" action="/admin/versions/{{ version.id }}/rescan" class="inline"><button type="submit" class="small secondary">Re-index</button></form>{% endif %}
+          {% if version.can_retry_copy %}<form method="post" action="/admin/versions/{{ version.id }}/copy" class="inline"><button type="submit" class="small secondary">Retry copy</button></form>{% endif %}
+          {% if version.can_free %}<form method="post" action="/admin/versions/{{ version.id }}/free" class="inline"><button type="submit" class="small secondary" title="Its files are in storage; the folder copy is no longer needed">Delete folder copy</button></form>{% endif %}
           <form method="post" action="/admin/versions/{{ version.id }}/delete" class="inline"><button type="submit" class="small danger">Remove</button></form>
         </td>
       </tr>
       <tr class="subrow">
-        <td colspan="6">
+        <td colspan="7">
           <details>
             <summary>Launch: <code>{{ version.launch_command }}</code>{% if version.setup_command %} · setup: <code>{{ version.setup_command }}</code>{% endif %}</summary>
             <form method="post" action="/admin/versions/{{ version.id }}" class="stack edit-version">

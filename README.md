@@ -34,8 +34,12 @@ with a pairing code and downloads games in verified, resumable chunks.
   between devices. On a conflict the player picks the local or the cloud
   copy, like Steam. Older snapshots are kept as backups. Save locations come
   from PCGamingWiki, or admins type them in.
-- **One binary + SQLite.** No external database or services. Back up with
-  `ferric backup`.
+- **Local disk or S3, or both.** Cloud saves, artwork and backups can live in
+  the data folder, another disk, or any S3-compatible bucket (AWS, Backblaze
+  B2, Cloudflare R2, Wasabi, MinIO, Garage, …), chosen per kind of data.
+- **Automatic backups.** The database is backed up every day to the store of
+  your choice; `ferric backup <folder>` exports everything.
+- **One binary + SQLite.** No external database or services.
 
 ## Quick start
 
@@ -84,12 +88,42 @@ Put Ferric behind a TLS reverse proxy (Caddy, nginx, Traefik), set
 ### Uploading from the desktop client
 
 Admins can upload a game version from their own computer with the desktop
-client. It's sent in resumable, hash-checked 16 MiB parts, assembled in a
-hidden `.ferric-uploads/` folder inside the library, then moved into place
-with a `ferric.version.toml` and indexed. The web UI doesn't take uploads.
-The admin page lists uploads in progress (and can cancel them), and
-unfinished uploads are deleted after 7 days without activity. The library
-folder must be writable by Ferric for this (don't mount it read-only).
+client. It sends the version's manifest first, then only the chunks and
+packs the server doesn't already have (from any game), each checked against
+its SHA-256: re-uploading a patched 50 GB game sends just what changed.
+The version is downloadable the moment the upload finishes. Uploads go to
+the library's `storage`, or for a library without one, to a hidden
+`.ferric-store/` folder inside it (so that folder must be writable). The web
+UI doesn't take uploads; the admin page lists uploads in progress (and can
+cancel them), and unfinished uploads are deleted after 7 days without
+activity.
+
+### Game files in a bucket
+
+Give a library a store and its game files live there:
+
+```toml
+[[library]]
+id = "main"
+path = "/srv/games"   # where new folders are imported from; can stay empty
+storage = "b2"        # a [[storage]] id (see "Storage and backups")
+```
+
+* Folders imported into that library are indexed as usual, then copied into
+  the store chunk by chunk (each chunk is stored once, however many versions
+  share it, and checked against the index on the way). The admin page shows
+  where each version's files are; once they're in the store, **Delete folder
+  copy** frees the disk space.
+* Uploads from the desktop client go straight into the store.
+* Players download straight from the bucket through short-lived signed
+  links, so game data doesn't pass through your server. If players can't
+  reach the bucket's endpoint (e.g. a LAN-only MinIO), set
+  `redirect_downloads = false` on that `[[storage]]` and Ferric streams it.
+* Chunks no version needs any more are removed daily, after a day's grace.
+
+Without `storage`, nothing changes: versions are served from their folders.
+Adding `storage` to an existing library copies its versions over in the
+background.
 
 ### Removing games
 
@@ -146,6 +180,61 @@ publishers. Both are fine for a private library but not for redistribution.
 Symlinks inside libraries are ignored, so nothing can point Ferric at files
 outside the library.
 
+## Storage and backups
+
+Ferric keeps three kinds of data outside the database: cloud saves, artwork,
+and database backups. Each goes to a *store*: the built-in `local` store
+(the data folder), or one you declare:
+
+```toml
+[[storage]]
+id = "b2"
+kind = "s3"
+bucket = "my-ferric"
+endpoint = "https://s3.us-west-004.backblazeb2.com"   # leave out for AWS
+region = "us-west-004"
+# Credentials: here, or (better) in FERRIC_STORAGE_B2_ACCESS_KEY_ID and
+# FERRIC_STORAGE_B2_SECRET_ACCESS_KEY.
+
+[[storage]]
+id = "nas"
+kind = "local"
+path = "/mnt/nas/ferric"
+
+[saves]
+storage = "b2"
+[artwork]
+storage = "b2"
+[backup]
+storage = "b2"        # every 24 h by default, newest 7 kept
+```
+
+Then run `ferric storage check`: it writes, reads back and deletes a test
+object in every store, and tells you exactly what's wrong if one fails.
+
+**Changing stores is safe.** Records remember which store holds each file,
+so after pointing `[saves]` or `[artwork]` somewhere else, old files are still
+found where they are. Run `ferric storage migrate` (safe while the server
+runs) to move them: every copy is checked against its SHA-256 before the
+original is deleted, and anything that doesn't check out is left in place
+and reported.
+
+**If a bucket is down**, only what lives there is affected: clients get
+`503 storage_unavailable` and retry later, and everything else keeps
+working. Add a lifecycle rule to the bucket that removes incomplete
+multipart uploads after a day.
+
+**Backups.** Scheduled backups cover the database. Saves and artwork in a
+bucket are already off the server; ones on a local disk need their own
+backup, or `ferric backup /path/to/folder`, which exports the database,
+every cloud save and all artwork (checking each file's hash on the way)
+into a folder laid out like a data directory.
+
+**Restoring.** Stop Ferric. Either copy a backup over `data_dir/ferric.db`
+(delete `ferric.db-wal` and `ferric.db-shm` next to it), or use an export
+folder as the new `data_dir`: it is complete on its own and its records
+point at the files inside it.
+
 ## CLI
 
 ```
@@ -159,7 +248,11 @@ ferric [--config PATH] [COMMAND]
   user list
   invite [--admin] [--days N]  Print a new invite link
   scan                       List un-imported folders in each library
-  backup DEST                Write a consistent copy of the database
+  manifest FOLDER            Print the manifest Ferric builds for a folder (JSON)
+  backup                     Back up the database to the [backup] store now
+  backup FOLDER              Export database, cloud saves and artwork to FOLDER
+  storage check              Test every configured store
+  storage migrate            Move saves and artwork into the configured stores
 ```
 
 ## Configuration
@@ -198,12 +291,17 @@ The code is organised by feature, and each module owns its SQL, logic and routes
 | `src/main.rs` | CLI (clap) |
 | `src/lib.rs` | Builds the Rocket app, startup tasks |
 | `src/config.rs` | `ferric.toml` + env overrides |
-| `src/db.rs` | SQLite pool, migrations, backup |
+| `src/db.rs` | SQLite pool, migrations |
+| `src/storage/` | Stores: local folders and S3 buckets behind one interface |
+| `src/backup.rs` | Scheduled database backups and full exports |
+| `src/jobs.rs` | Recurring background work (scans, cleanup, backups) |
 | `src/error.rs` | The one `Error` type (renders HTML or JSON) |
 | `src/auth/` | Users, sessions, invites, password hashing, guards, login pages |
-| `src/library/` | Games, versions, channels, folder scanning and auto-import (`scan.rs`, `spec.rs`), manifests and deltas, indexing worker |
+| `src/library/` | Games, versions, channels, folder scanning and auto-import (`scan.rs`, `spec.rs`), manifests and deltas, serving and copying game files (`content.rs`), indexing worker |
 | `src/metadata/` | PCGamingWiki and Steam lookups, background queue |
-| `src/assets.rs` | Content-addressed image storage under `data_dir/assets` |
+| `src/assets.rs` | Content-addressed artwork, in the `[artwork]` store |
+| `src/saves/` | Cloud saves: snapshots, conflicts, the client and web endpoints |
+| `src/uploads/` | Uploading versions from the desktop client |
 | `src/clients/` | Device pairing and the client JSON API |
 | `src/admin.rs` | Admin pages |
 | `src/web.rs` | Flash messages, cookies, catchers, security headers |

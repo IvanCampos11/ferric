@@ -1,23 +1,24 @@
-//! Images (cover art, banners) stored under `<data_dir>/assets`.
+//! Images (cover art, banners), kept as `assets/<sha256>.<ext>` in the
+//! `[artwork]` store (the data directory by default, or any S3 bucket).
 //!
 //! Files are named by the SHA-256 of their contents, so a name never changes
 //! meaning and can be cached forever. Types are decided by magic bytes, never
 //! by what the uploader or remote server claims.
 
-use std::path::PathBuf;
-
-use rocket::fs::NamedFile;
-use rocket::http::{Header, Status};
+use bytes::Bytes;
+use rocket::http::{ContentType, Status};
 use rocket::request::{FromRequest, Outcome, Request};
-use rocket::{get, routes, Responder, Route, State};
+use rocket::response::{self, Responder, Response};
+use rocket::{get, routes, Route, State};
 use sha2::{Digest, Sha256};
 use sqlx::SqlitePool;
+use tokio::io::AsyncReadExt;
 
 use crate::auth::CurrentUser;
 use crate::clients::api::ClientAuth;
-use crate::config::Config;
 use crate::error::{Error, Result};
 use crate::state::AppState;
+use crate::storage::{SizedReader, Stores};
 
 pub const MAX_IMAGE_BYTES: usize = 10 * 1024 * 1024;
 
@@ -50,8 +51,12 @@ pub fn is_valid_name(name: &str) -> bool {
         && matches!(ext, "png" | "jpg" | "webp")
 }
 
+fn key(name: &str) -> String {
+    format!("assets/{name}")
+}
+
 /// Validate and store an image; returns its asset name.
-pub async fn store_image(config: &Config, bytes: &[u8]) -> Result<String> {
+pub async fn store_image(stores: &Stores, bytes: &[u8]) -> Result<String> {
     if bytes.is_empty() {
         return Err(Error::bad_request("the image is empty"));
     }
@@ -61,22 +66,17 @@ pub async fn store_image(config: &Config, bytes: &[u8]) -> Result<String> {
     let ext = sniff_extension(bytes)
         .ok_or_else(|| Error::bad_request("images must be PNG, JPEG or WebP"))?;
     let name = format!("{}.{ext}", hex::encode(Sha256::digest(bytes)));
-
-    let dir = config.assets_dir();
-    tokio::fs::create_dir_all(&dir).await?;
-    let path = dir.join(&name);
-    if tokio::fs::try_exists(&path).await? {
-        return Ok(name); // identical content already stored
+    let store = stores.artwork();
+    if !store.exists(&key(&name)).await? {
+        store
+            .put_bytes(&key(&name), Bytes::copy_from_slice(bytes))
+            .await?;
     }
-    // Write then rename so readers never see a half-written file.
-    let temp = dir.join(format!(".{name}.{}.tmp", crate::util::short_suffix()));
-    tokio::fs::write(&temp, bytes).await?;
-    tokio::fs::rename(&temp, &path).await?;
     Ok(name)
 }
 
-/// Delete an asset file once no game references it.
-pub async fn remove_if_unused(pool: &SqlitePool, config: &Config, name: &str) -> Result<()> {
+/// Delete an asset from every store once no game references it.
+pub async fn remove_if_unused(pool: &SqlitePool, stores: &Stores, name: &str) -> Result<()> {
     if !is_valid_name(name) {
         return Ok(());
     }
@@ -87,13 +87,70 @@ pub async fn remove_if_unused(pool: &SqlitePool, config: &Config, name: &str) ->
     .fetch_one(pool)
     .await?;
     if users == 0 {
-        match tokio::fs::remove_file(config.assets_dir().join(name)).await {
-            Ok(()) => {}
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-            Err(error) => return Err(error.into()),
+        for store in stores.all() {
+            store.delete(&key(name)).await?;
         }
     }
     Ok(())
+}
+
+/// Find an asset: the `[artwork]` store first, then any other store (where
+/// it may still be from before a config change).
+pub async fn open(stores: &Stores, name: &str) -> Result<Option<SizedReader>> {
+    for store in stores.artwork_search_order() {
+        if let Some(reader) = store.get(&key(name)).await? {
+            return Ok(Some(reader));
+        }
+    }
+    Ok(None)
+}
+
+/// Outcome of [`migrate`].
+#[derive(Debug, Default)]
+pub struct Migrated {
+    pub moved: usize,
+    pub failed: usize,
+}
+
+/// Move every artwork file in use into the `[artwork]` store, checking each
+/// copy against its name (which is its SHA-256) before deleting the original.
+pub async fn migrate(pool: &SqlitePool, stores: &Stores) -> Result<Migrated> {
+    let names: Vec<String> = sqlx::query_scalar(
+        "SELECT cover_image FROM games WHERE cover_image IS NOT NULL
+         UNION SELECT banner_image FROM games WHERE banner_image IS NOT NULL",
+    )
+    .fetch_all(pool)
+    .await?;
+    let target = stores.artwork();
+    let mut report = Migrated::default();
+    for name in names.iter().filter(|name| is_valid_name(name)) {
+        if target.exists(&key(name)).await? {
+            continue;
+        }
+        let mut found = false;
+        for source in stores.all().filter(|store| store.id() != target.id()) {
+            let Some(mut reader) = source.get(&key(name)).await? else {
+                continue;
+            };
+            found = true;
+            let mut bytes = Vec::new();
+            reader.read_to_end(&mut bytes).await?;
+            if name.split('.').next() != Some(hex::encode(Sha256::digest(&bytes)).as_str()) {
+                tracing::error!(%name, storage = %source.id(), "artwork doesn't match its hash; left where it is");
+                report.failed += 1;
+                break;
+            }
+            target.put_bytes(&key(name), Bytes::from(bytes)).await?;
+            source.delete(&key(name)).await?;
+            report.moved += 1;
+            break;
+        }
+        if !found {
+            tracing::warn!(%name, "artwork is referenced but missing from every store");
+            report.failed += 1;
+        }
+    }
+    Ok(report)
 }
 
 pub fn url(name: &str) -> String {
@@ -118,10 +175,22 @@ impl<'r> FromRequest<'r> for Viewer {
     }
 }
 
-#[derive(Responder)]
+/// An image streamed from its store; immutable, so cacheable forever.
 pub struct AssetFile {
-    file: NamedFile,
-    cache: Header<'static>,
+    body: SizedReader,
+    content_type: ContentType,
+}
+
+impl<'r> Responder<'r, 'static> for AssetFile {
+    fn respond_to(self, _: &'r Request<'_>) -> response::Result<'static> {
+        let length = self.body.len();
+        Response::build()
+            .header(self.content_type)
+            // Content-addressed: the bytes behind a name never change.
+            .raw_header("Cache-Control", "private, max-age=31536000, immutable")
+            .sized_body(usize::try_from(length).ok(), self.body)
+            .ok()
+    }
 }
 
 #[get("/assets/<name>")]
@@ -129,13 +198,14 @@ pub async fn serve(state: &State<AppState>, _viewer: Viewer, name: &str) -> Resu
     if !is_valid_name(name) {
         return Err(Error::NotFound);
     }
-    let path: PathBuf = state.config.assets_dir().join(name);
-    let file = NamedFile::open(path).await.map_err(|_| Error::NotFound)?;
-    Ok(AssetFile {
-        file,
-        // Content-addressed: the bytes behind a name never change.
-        cache: Header::new("Cache-Control", "private, max-age=31536000, immutable"),
-    })
+    let content_type = match name.rsplit('.').next() {
+        Some("png") => ContentType::PNG,
+        Some("jpg") => ContentType::JPEG,
+        Some("webp") => ContentType::WEBP,
+        _ => return Err(Error::NotFound),
+    };
+    let body = open(&state.stores, name).await?.ok_or(Error::NotFound)?;
+    Ok(AssetFile { body, content_type })
 }
 
 #[cfg(test)]

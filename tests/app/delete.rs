@@ -56,19 +56,19 @@ async fn deleting_a_game_keeps_files_and_stops_auto_import() {
     let game = games(&app).await.remove(0);
     assert_eq!(version_names(&app, &game.id).await, vec!["v1", "v2"]);
 
-    let cover = ferric::assets::store_image(&app.config(), PNG)
+    let cover = ferric::assets::store_image(&app.stores(), PNG)
         .await
         .unwrap();
     library::set_game_image(
         &app.pool,
-        &app.config(),
+        &app.stores(),
         &game.id,
         ImageKind::Cover,
         Some(&cover),
     )
     .await
     .unwrap();
-    let cover_path = app.config().assets_dir().join(&cover);
+    let cover_path = app.config().data_dir.join("assets").join(&cover);
     assert!(cover_path.exists());
 
     // The slug must be typed to confirm.

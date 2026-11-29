@@ -1,9 +1,11 @@
 //! Games and their versions, backed by folders in configured libraries.
 //!
 //! On-disk layout: `<library path>/<game folder>/<version folder>/...files`.
-//! Games and versions are imported by an admin or by a scan (see `spec`);
-//! Ferric never writes to library folders.
+//! Games and versions are imported by an admin or by a scan (see `spec`).
+//! Ferric writes to library folders only when an admin uploads a version
+//! from the desktop client or deletes a game together with its files.
 
+pub mod content;
 pub mod manifest;
 pub mod routes;
 pub mod scan;
@@ -210,6 +212,10 @@ pub struct Version {
     pub total_size: Option<i64>,
     #[serde(with = "time::serde::rfc3339")]
     pub created_at: OffsetDateTime,
+    /// Store holding the version's files; `None` = served from its folder.
+    pub content_store: Option<String>,
+    /// Why copying the files into the library's store last failed.
+    pub content_error: Option<String>,
 }
 
 impl Version {
@@ -248,7 +254,7 @@ const GAME_COLUMNS: &str =
      created_at, updated_at, archived_at";
 const VERSION_COLUMNS: &str = "id, game_id, name, platform, channel, is_current, \
      promote_when_ready, launch_command, setup_command, manifest_status, manifest_error, \
-     total_size, created_at";
+     total_size, created_at, content_store, content_error";
 
 fn prefixed(columns: &str, alias: &str) -> String {
     columns
@@ -362,6 +368,29 @@ pub async fn import_game(
     )?;
     let title_is_custom = game_spec.title.is_some() || title != folder;
     let pcgamingwiki_page = clean_text(game_spec.pcgamingwiki.as_deref(), 200, "pcgamingwiki")?;
+    insert_game(
+        pool,
+        library_id,
+        folder,
+        &title,
+        title_is_custom,
+        pcgamingwiki_page,
+        game_spec.steam_app_id.map(i64::from),
+    )
+    .await
+}
+
+/// Record a game (no folder checks: uploaded games have no folder).
+pub async fn insert_game(
+    pool: &SqlitePool,
+    library_id: &str,
+    folder: &str,
+    title: &str,
+    title_is_custom: bool,
+    pcgamingwiki_page: Option<String>,
+    steam_app_id: Option<i64>,
+) -> Result<Game> {
+    let title = clean_title(title)?;
     let base_slug = slugify(&title)
         .or_else(|| slugify(folder))
         .unwrap_or_else(|| "game".into());
@@ -381,7 +410,7 @@ pub async fn import_game(
         .bind(library_id)
         .bind(folder)
         .bind(&pcgamingwiki_page)
-        .bind(game_spec.steam_app_id.map(i64::from))
+        .bind(steam_app_id)
         .bind(timestamp)
         .bind(timestamp)
         .fetch_one(pool)
@@ -496,7 +525,7 @@ pub async fn set_metadata_status(
 /// file if nothing else uses it.
 pub async fn set_game_image(
     pool: &SqlitePool,
-    config: &Config,
+    stores: &crate::storage::Stores,
     id: &str,
     kind: ImageKind,
     asset: Option<&str>,
@@ -519,7 +548,7 @@ pub async fn set_game_image(
     .execute(pool)
     .await?;
     if let Some(previous) = previous.filter(|name| Some(name.as_str()) != asset) {
-        crate::assets::remove_if_unused(pool, config, &previous).await?;
+        crate::assets::remove_if_unused(pool, stores, &previous).await?;
     }
     Ok(())
 }
@@ -609,6 +638,18 @@ pub async fn import_version(
     {
         return Err(Error::bad_request("that version folder does not exist"));
     }
+    insert_version(pool, game, input).await
+}
+
+/// Record a version (no folder checks: uploaded versions have no folder).
+pub async fn insert_version(
+    pool: &SqlitePool,
+    game: &Game,
+    input: NewVersion<'_>,
+) -> Result<Version> {
+    if !is_safe_component(input.name) {
+        return Err(Error::bad_request("invalid version name"));
+    }
     let launch_command = validate_command(input.launch_command)?;
     let setup_command = clean_setup(input.setup_command)?;
 
@@ -694,6 +735,7 @@ pub async fn update_version(
 pub async fn delete_game(
     pool: &SqlitePool,
     config: &Config,
+    stores: &crate::storage::Stores,
     id: &str,
     delete_files: bool,
 ) -> Result<()> {
@@ -719,7 +761,7 @@ pub async fn delete_game(
         .into_iter()
         .flatten()
     {
-        crate::assets::remove_if_unused(pool, config, image).await?;
+        crate::assets::remove_if_unused(pool, stores, image).await?;
     }
 
     if delete_files {
@@ -876,12 +918,25 @@ pub async fn mark_manifest_pending(pool: &SqlitePool, id: &str) -> Result<()> {
     Ok(())
 }
 
-/// Save a built manifest and, in the same transaction, promote the version
-/// if it asked to be (or if its platform/channel has no current version).
+/// Save a manifest built from the version's folder and, in the same
+/// transaction, promote the version if it asked to be (or if its
+/// platform/channel has no current version). The folder is the source of
+/// the files until they're copied into a store again.
 pub async fn store_manifest(
     pool: &SqlitePool,
     id: &str,
     manifest: &manifest::Manifest,
+) -> Result<()> {
+    store_manifest_with_content(pool, id, manifest, None).await
+}
+
+/// Like [`store_manifest`], for a version whose files are all in
+/// `content_store` already (an upload): it's ready to download at once.
+pub async fn store_manifest_with_content(
+    pool: &SqlitePool,
+    id: &str,
+    manifest: &manifest::Manifest,
+    content_store: Option<&str>,
 ) -> Result<()> {
     let json = serde_json::to_string(manifest)
         .map_err(|error| Error::Internal(format!("manifest serialization failed: {error}")))?;
@@ -890,9 +945,10 @@ pub async fn store_manifest(
     let mut tx = pool.begin().await?;
     sqlx::query(
         "UPDATE game_versions SET manifest_status = 'ready', manifest_error = NULL,
-             total_size = ? WHERE id = ?",
+             total_size = ?, content_store = ?, content_error = NULL WHERE id = ?",
     )
     .bind(i64::try_from(manifest.total_size).unwrap_or(i64::MAX))
+    .bind(content_store)
     .bind(id)
     .execute(&mut *tx)
     .await?;
@@ -904,6 +960,13 @@ pub async fn store_manifest(
     .bind(json)
     .execute(&mut *tx)
     .await?;
+    sqlx::query("DELETE FROM version_blobs WHERE version_id = ?")
+        .bind(id)
+        .execute(&mut *tx)
+        .await?;
+    if content_store.is_some() {
+        insert_version_blobs(&mut tx, id, manifest).await?;
+    }
     if version.promote_when_ready {
         make_current(&mut tx, &version).await?;
     } else {
@@ -917,6 +980,85 @@ pub async fn store_manifest(
     }
     tx.commit().await?;
     Ok(())
+}
+
+async fn insert_version_blobs(
+    conn: &mut SqliteConnection,
+    version_id: &str,
+    manifest: &manifest::Manifest,
+) -> Result<()> {
+    for (hash, _) in manifest.blobs() {
+        sqlx::query("INSERT OR IGNORE INTO version_blobs (version_id, hash) VALUES (?, ?)")
+            .bind(version_id)
+            .bind(hash)
+            .execute(&mut *conn)
+            .await?;
+    }
+    Ok(())
+}
+
+/// Switch a version over to its copy in `store`, but only if its manifest is
+/// still the one that was copied (`build`): a re-index in the meantime wins.
+pub async fn set_content_store(
+    pool: &SqlitePool,
+    version_id: &str,
+    build: &str,
+    store: &str,
+    manifest: &manifest::Manifest,
+) -> Result<bool> {
+    let mut tx = pool.begin().await?;
+    let switched = sqlx::query(
+        "UPDATE game_versions SET content_store = ?, content_error = NULL
+         WHERE id = ? AND manifest_status = 'ready'
+           AND EXISTS (SELECT 1 FROM version_manifests WHERE version_id = ? AND build = ?)",
+    )
+    .bind(store)
+    .bind(version_id)
+    .bind(version_id)
+    .bind(build)
+    .execute(&mut *tx)
+    .await?
+    .rows_affected()
+        == 1;
+    if switched {
+        sqlx::query("DELETE FROM version_blobs WHERE version_id = ?")
+            .bind(version_id)
+            .execute(&mut *tx)
+            .await?;
+        insert_version_blobs(&mut tx, version_id, manifest).await?;
+    }
+    tx.commit().await?;
+    Ok(switched)
+}
+
+pub async fn set_content_error(pool: &SqlitePool, version_id: &str, error: &str) -> Result<()> {
+    sqlx::query("UPDATE game_versions SET content_error = ? WHERE id = ?")
+        .bind(error)
+        .bind(version_id)
+        .execute(pool)
+        .await?;
+    Ok(())
+}
+
+/// The stored manifest of a ready version and its build id, bypassing the
+/// cache (for background jobs).
+pub async fn load_manifest_with_build(
+    pool: &SqlitePool,
+    version_id: &str,
+) -> Result<(String, manifest::Manifest)> {
+    let (build, json): (String, String) = sqlx::query_as(
+        "SELECT m.build, m.json FROM version_manifests m JOIN game_versions v ON v.id = m.version_id
+         WHERE m.version_id = ? AND v.manifest_status = 'ready'",
+    )
+    .bind(version_id)
+    .fetch_optional(pool)
+    .await?
+    .ok_or(Error::NotFound)?;
+    let manifest = tokio::task::spawn_blocking(move || serde_json::from_str(&json))
+        .await
+        .map_err(|error| Error::Internal(error.to_string()))?
+        .map_err(|error| Error::Internal(format!("stored manifest is corrupt: {error}")))?;
+    Ok((build, manifest))
 }
 
 pub async fn store_manifest_failure(pool: &SqlitePool, id: &str, message: &str) -> Result<()> {

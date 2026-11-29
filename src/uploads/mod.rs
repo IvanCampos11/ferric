@@ -1,56 +1,46 @@
 //! Uploading game versions from an admin's desktop client.
 //!
-//! The client declares the files it will send. Their contents, concatenated
-//! in that order, form one byte stream that is sent in fixed-size numbered
-//! *parts*, each with its SHA-256. Parts can arrive in any order, in
-//! parallel, and be retried; asking which parts the server has makes resuming
-//! after a crash trivial. A version made of 60,000 small files is still only
-//! `total size / part size` requests.
+//! The client describes the version as a manifest: the same format clients
+//! download, built the same way the server indexes folders
+//! (`library::manifest::generate`). The server answers with the chunks and
+//! packs its target store doesn't have yet (from any version of any game),
+//! so uploading a patched game only sends what changed. Every blob is
+//! checked against its SHA-256, and every file inside a pack against its
+//! own, before it's stored. Finishing records the version, ready to
+//! download at once: nothing is re-read or re-hashed.
 //!
-//! Files are assembled in `<library>/.ferric-uploads/<id>/` (hidden, so scans
-//! ignore it), then renamed into place, which is atomic on one filesystem.
-//! After that the version is imported and indexed like any other: the server
-//! builds its own manifest from what is on disk and trusts nothing the
-//! client said about the contents.
+//! Uploads go to the library's store: its `storage`, or for a library
+//! without one, a hidden store inside the library folder.
 
 pub mod api;
 
 use std::collections::HashSet;
-use std::io::{Seek, SeekFrom, Write};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use sqlx::{FromRow, SqlitePool};
 use time::{Duration, OffsetDateTime};
+use tokio::sync::Semaphore;
 
 use crate::auth::User;
-use crate::config::{Config, LibraryConfig};
+use crate::config::Config;
 use crate::error::{is_unique_violation, Error, Result};
-use crate::library::{self, spec, Channel, NewVersion, Platform};
+use crate::library::content::{self, blob_key, is_hash};
+use crate::library::manifest::{Layout, Manifest, FORMAT_VERSION};
+use crate::library::{self, Channel, NewVersion, Platform};
 use crate::state::AppState;
 use crate::util::{is_safe_component, new_id, now};
 
-pub const DEFAULT_PART_SIZE: u64 = 16 * 1024 * 1024;
-/// Hidden folder inside each library where uploads are assembled.
-pub const STAGING_DIR: &str = ".ferric-uploads";
 /// Uploads untouched for this long are deleted.
 pub const EXPIRE_AFTER: Duration = Duration::days(7);
 pub const MAX_FILES: usize = 1_000_000;
 const MAX_PATH_BYTES: usize = 1024;
 const MAX_NAME_CHARS: usize = 200;
+/// Blobs being checked and stored at once (each is up to a chunk, 64 MiB).
+static BLOB_SLOTS: Semaphore = Semaphore::const_new(4);
 
 // ------------------------------------------------------------------ types
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct UploadFile {
-    /// Relative, `/`-separated path inside the version folder.
-    pub path: String,
-    pub size: u64,
-    #[serde(default)]
-    pub executable: bool,
-}
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -60,7 +50,7 @@ pub struct NewUpload {
     /// ...or create a new game.
     pub new_game: Option<NewGame>,
     pub version: NewUploadVersion,
-    pub files: Vec<UploadFile>,
+    pub manifest: Manifest,
 }
 
 #[derive(Debug, Deserialize)]
@@ -68,23 +58,23 @@ pub struct NewUpload {
 pub struct NewGame {
     /// Needed only when the server has more than one library.
     pub library_id: Option<String>,
-    /// Folder name inside the library.
+    /// The game's name inside the library (like a folder name).
     pub folder: String,
-    /// Defaults to the folder name; metadata lookups may refine it.
+    /// Defaults to `folder`; metadata lookups may refine it.
     pub title: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct NewUploadVersion {
-    /// Version folder name, e.g. "1.4.0.0-linux".
+    /// Version name, e.g. "1.4.0.0-linux".
     pub name: String,
     pub platform: Platform,
     #[serde(default)]
     pub channel: Channel,
     pub launch: String,
     pub setup: Option<String>,
-    /// Become the current version once indexed (default true).
+    /// Become the current version once finished (default true).
     pub make_current: Option<bool>,
 }
 
@@ -102,42 +92,28 @@ pub struct Upload {
     pub launch_command: String,
     pub setup_command: Option<String>,
     pub make_current: bool,
+    pub store: String,
     pub total_size: i64,
-    pub part_size: i64,
     pub file_count: i64,
     pub created_at: OffsetDateTime,
     pub updated_at: OffsetDateTime,
 }
 
 const UPLOAD_COLUMNS: &str = "id, user_id, library_id, game_id, game_folder, game_title, \
-     version_name, platform, channel, launch_command, setup_command, make_current, \
-     total_size, part_size, file_count, created_at, updated_at";
+     version_name, platform, channel, launch_command, setup_command, make_current, store, \
+     total_size, file_count, created_at, updated_at";
 
 impl Upload {
-    pub fn total_size(&self) -> u64 {
-        self.total_size.max(0) as u64
-    }
-
-    pub fn part_size(&self) -> u64 {
-        self.part_size.max(1) as u64
-    }
-
-    pub fn part_count(&self) -> u64 {
-        self.total_size().div_ceil(self.part_size())
-    }
-
-    /// Byte range `(start, len)` of a part in the upload stream.
-    pub fn part_range(&self, part: u64) -> Option<(u64, u64)> {
-        if part >= self.part_count() {
-            return None;
-        }
-        let start = part * self.part_size();
-        Some((start, self.part_size().min(self.total_size() - start)))
-    }
-
     pub fn expires_at(&self) -> OffsetDateTime {
         self.updated_at + EXPIRE_AFTER
     }
+}
+
+/// A blob the upload still needs.
+#[derive(Debug, Clone, Serialize, FromRow)]
+pub struct MissingBlob {
+    pub hash: String,
+    pub size: i64,
 }
 
 /// An upload with progress, for the admin page.
@@ -150,31 +126,16 @@ pub struct UploadListItem {
     pub existing_title: Option<String>,
     pub version_name: String,
     pub total_size: i64,
-    pub part_size: i64,
-    pub received_parts: i64,
-    pub percent: i64,
+    /// Bytes the store still needs (often far less than the total).
+    pub missing_bytes: i64,
     #[serde(with = "time::serde::rfc3339")]
     pub updated_at: OffsetDateTime,
 }
 
-// ------------------------------------------------------------- creating
+// ------------------------------------------------------------- checking
 
-fn staging_root(library: &LibraryConfig) -> PathBuf {
-    library.path.join(STAGING_DIR)
-}
-
-fn staging_dir(config: &Config, upload: &Upload) -> Result<PathBuf> {
-    let library = config.library(&upload.library_id).ok_or_else(|| {
-        Error::Conflict(format!(
-            "library {:?} is no longer configured",
-            upload.library_id
-        ))
-    })?;
-    Ok(staging_root(library).join(&upload.id))
-}
-
-/// A folder name we'll create: safe, visible (scans skip dot-folders) and
-/// of reasonable length.
+/// A name we'll show and use like a folder name: safe, visible (scans skip
+/// dot-folders) and of reasonable length.
 fn check_folder_name(name: &str, what: &str) -> Result<()> {
     if !is_safe_component(name)
         || name.starts_with('.')
@@ -189,53 +150,120 @@ fn check_folder_name(name: &str, what: &str) -> Result<()> {
     Ok(())
 }
 
-/// Validate the declared files; returns the total size.
-fn check_files(files: &[UploadFile]) -> Result<u64> {
+/// Check that a manifest describes files consistently, so every byte a
+/// client downloads can be verified. Returns it with `format` and
+/// `total_size` filled in.
+pub fn check_manifest(mut manifest: Manifest, layout: Layout) -> Result<Manifest> {
+    let bad = |message: String| Err(Error::bad_request(format!("invalid manifest: {message}")));
+    if manifest.chunk_size != layout.chunk_size {
+        return bad(format!(
+            "chunk_size must be {} (see /uploads/targets)",
+            layout.chunk_size
+        ));
+    }
+    let files = &manifest.files;
     if files.is_empty() {
-        return Err(Error::bad_request("an upload needs at least one file"));
+        return bad("an upload needs at least one file".into());
     }
     if files.len() > MAX_FILES {
-        return Err(Error::bad_request(format!(
-            "an upload can have at most {MAX_FILES} files"
-        )));
+        return bad(format!("at most {MAX_FILES} files"));
     }
+
     let mut paths = HashSet::with_capacity(files.len());
     let mut total = 0u64;
     for file in files {
         let path = file.path.as_str();
         if path.len() > MAX_PATH_BYTES || !path.split('/').all(is_safe_component) {
-            return Err(Error::bad_request(format!("invalid file path: {path:?}")));
-        }
-        if path == spec::VERSION_FILE {
-            return Err(Error::bad_request(format!(
-                "{} is written by the server; don't upload it",
-                spec::VERSION_FILE
-            )));
+            return bad(format!("invalid file path {path:?}"));
         }
         if !paths.insert(path) {
-            return Err(Error::bad_request(format!("duplicate file path: {path:?}")));
+            return bad(format!("duplicate file path {path:?}"));
         }
-        total = total
-            .checked_add(file.size)
-            .ok_or_else(|| Error::bad_request("total size is too large"))?;
+        total = match total.checked_add(file.size) {
+            Some(total) => total,
+            None => return bad("total size is too large".into()),
+        };
+        match &file.pack {
+            Some(packed) => {
+                if file.size == 0 || !file.chunks.is_empty() {
+                    return bad(format!(
+                        "{path}: packed files are non-empty and have no chunks"
+                    ));
+                }
+                if packed.index >= manifest.packs.len() || !is_hash(&packed.sha256) {
+                    return bad(format!("{path}: invalid pack reference"));
+                }
+            }
+            None => {
+                let expected = file.size.div_ceil(manifest.chunk_size);
+                if file.chunks.len() as u64 != expected {
+                    return bad(format!("{path}: needs {expected} chunk hash(es)"));
+                }
+                if let Some(hash) = file.chunks.iter().find(|hash| !is_hash(hash)) {
+                    return bad(format!("{path}: invalid chunk hash {hash:?}"));
+                }
+            }
+        }
     }
     // A path can't be both a file and a folder ("a" and "a/b").
     for path in &paths {
         let mut prefix = *path;
         while let Some((parent, _)) = prefix.rsplit_once('/') {
             if paths.contains(parent) {
-                return Err(Error::bad_request(format!(
-                    "{parent:?} is listed as a file but also contains {path:?}"
-                )));
+                return bad(format!("{parent:?} is a file but also contains {path:?}"));
             }
             prefix = parent;
         }
     }
-    Ok(total)
+
+    let mut in_pack = vec![false; files.len()];
+    for (index, pack) in manifest.packs.iter().enumerate() {
+        if !is_hash(&pack.sha256) || pack.files.is_empty() {
+            return bad(format!("pack {index}: invalid"));
+        }
+        if pack.size > layout.pack_size.max(1) {
+            return bad(format!(
+                "pack {index}: packs can be at most {} bytes",
+                layout.pack_size
+            ));
+        }
+        let mut offset = 0u64;
+        for &member in &pack.files {
+            let Some(file) = files.get(member) else {
+                return bad(format!("pack {index}: lists a missing file"));
+            };
+            let placed = file
+                .pack
+                .as_ref()
+                .is_some_and(|packed| packed.index == index && packed.offset == offset);
+            if !placed || std::mem::replace(&mut in_pack[member], true) {
+                return bad(format!(
+                    "pack {index}: {} isn't laid out consistently",
+                    file.path
+                ));
+            }
+            offset += file.size;
+        }
+        if offset != pack.size {
+            return bad(format!("pack {index}: size doesn't match its files"));
+        }
+    }
+    if let Some((file, _)) = files
+        .iter()
+        .zip(&in_pack)
+        .find(|(file, &listed)| file.pack.is_some() && !listed)
+    {
+        return bad(format!("{} isn't listed in its pack", file.path));
+    }
+
+    manifest.format = FORMAT_VERSION;
+    manifest.total_size = total;
+    Ok(manifest)
 }
 
-/// Start an upload: validate everything, record it, and lay out empty
-/// (sparse) files of the right sizes in the staging folder.
+// ------------------------------------------------------------- creating
+
+/// Start an upload: validate everything and record which blobs it needs.
 pub async fn create(
     state: &AppState,
     user: &User,
@@ -250,7 +278,7 @@ pub async fn create(
         None | Some("") => None,
         Some(setup) => Some(library::validate_command(setup)?),
     };
-    let total_size = check_files(&request.files)?;
+    let manifest = check_manifest(request.manifest, config.manifest_layout)?;
 
     let (library, game_id, folder, title) = match (&request.game_id, &request.new_game) {
         (Some(game_id), None) => {
@@ -323,22 +351,26 @@ pub async fn create(
             ))
         }
     };
-
-    let target = library.path.join(&folder).join(&version.name);
-    if tokio::fs::symlink_metadata(&target).await.is_ok() {
+    // A folder of that name would clash with the upload on the next scan.
+    if tokio::fs::symlink_metadata(library.path.join(&folder).join(&version.name))
+        .await
+        .is_ok()
+    {
         return Err(Error::Conflict(format!(
-            "{folder}/{} already exists in the library",
+            "{folder}/{} already exists in the library folder",
             version.name
         )));
     }
+    let store = state.stores.library(&library.id)?;
 
-    let files_json = serde_json::to_string(&request.files)
-        .map_err(|error| Error::Internal(error.to_string()))?;
+    let manifest_json =
+        serde_json::to_string(&manifest).map_err(|error| Error::Internal(error.to_string()))?;
     let timestamp = now();
+    let mut tx = pool.begin().await?;
     let upload = sqlx::query_as::<_, Upload>(&format!(
         "INSERT INTO uploads (id, user_id, client_id, library_id, game_id, game_folder,
              game_title, version_name, platform, channel, launch_command, setup_command,
-             make_current, total_size, part_size, file_count, created_at, updated_at, files_json)
+             make_current, store, total_size, file_count, created_at, updated_at, manifest_json)
          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
          RETURNING {UPLOAD_COLUMNS}"
     ))
@@ -355,13 +387,16 @@ pub async fn create(
     .bind(&launch_command)
     .bind(&setup_command)
     .bind(version.make_current.unwrap_or(true))
-    .bind(i64::try_from(total_size).map_err(|_| Error::bad_request("upload is too large"))?)
-    .bind(config.upload_part_size as i64)
-    .bind(request.files.len() as i64)
+    .bind(store.id())
+    .bind(
+        i64::try_from(manifest.total_size)
+            .map_err(|_| Error::bad_request("upload is too large"))?,
+    )
+    .bind(manifest.files.len() as i64)
     .bind(timestamp)
     .bind(timestamp)
-    .bind(files_json)
-    .fetch_one(pool)
+    .bind(manifest_json)
+    .fetch_one(&mut *tx)
     .await
     .map_err(|error| {
         if is_unique_violation(&error) {
@@ -373,44 +408,16 @@ pub async fn create(
             error.into()
         }
     })?;
-
-    let dir = staging_dir(config, &upload)?;
-    let files = request.files;
-    let layout = tokio::task::spawn_blocking(move || lay_out(&dir, &files)).await;
-    let failure = match layout {
-        Ok(Ok(())) => return Ok(upload),
-        Ok(Err(error)) => Error::Conflict(format!(
-            "can't write to the library folder {}: {error}",
-            library.path.display()
-        )),
-        Err(error) => Error::Internal(error.to_string()),
-    };
-    delete_upload(state, &upload).await?;
-    Err(failure)
-}
-
-/// Create every file at its final size (sparse) with its execute bit.
-fn lay_out(dir: &Path, files: &[UploadFile]) -> std::io::Result<()> {
-    std::fs::create_dir_all(dir)?;
-    for file in files {
-        let path = file_path(dir, &file.path)?;
-        if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent)?;
-        }
-        let handle = std::fs::File::create(&path)?;
-        handle.set_len(file.size)?;
-        #[cfg(unix)]
-        if file.executable {
-            use std::os::unix::fs::PermissionsExt;
-            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755))?;
-        }
+    for (hash, size) in manifest.blobs() {
+        sqlx::query("INSERT INTO upload_blobs (upload_id, hash, size) VALUES (?, ?, ?)")
+            .bind(&upload.id)
+            .bind(hash)
+            .bind(size as i64)
+            .execute(&mut *tx)
+            .await?;
     }
-    Ok(())
-}
-
-fn file_path(dir: &Path, relative: &str) -> std::io::Result<PathBuf> {
-    library::manifest::resolve(dir, relative)
-        .ok_or_else(|| std::io::Error::other(format!("unsafe path {relative:?}")))
+    tx.commit().await?;
+    Ok(upload)
 }
 
 // -------------------------------------------------------------- reading
@@ -425,35 +432,49 @@ pub async fn get(pool: &SqlitePool, id: &str) -> Result<Upload> {
     .ok_or(Error::NotFound)
 }
 
-pub async fn received_parts(pool: &SqlitePool, id: &str) -> Result<Vec<u64>> {
-    let parts: Vec<i64> =
-        sqlx::query_scalar("SELECT part FROM upload_parts WHERE upload_id = ? ORDER BY part")
-            .bind(id)
-            .fetch_all(pool)
-            .await?;
-    Ok(parts.into_iter().map(|part| part as u64).collect())
+/// Blobs the upload needs that its store doesn't have yet.
+pub async fn missing(pool: &SqlitePool, upload: &Upload) -> Result<Vec<MissingBlob>> {
+    Ok(sqlx::query_as(
+        "SELECT ub.hash, ub.size FROM upload_blobs ub
+         WHERE ub.upload_id = ?
+           AND NOT EXISTS (SELECT 1 FROM blobs b WHERE b.store = ? AND b.hash = ub.hash)
+         ORDER BY ub.hash",
+    )
+    .bind(&upload.id)
+    .bind(&upload.store)
+    .fetch_all(pool)
+    .await?)
+}
+
+pub async fn blob_count(pool: &SqlitePool, upload: &Upload) -> Result<i64> {
+    Ok(
+        sqlx::query_scalar("SELECT COUNT(*) FROM upload_blobs WHERE upload_id = ?")
+            .bind(&upload.id)
+            .fetch_one(pool)
+            .await?,
+    )
 }
 
 pub async fn list(pool: &SqlitePool) -> Result<Vec<UploadListItem>> {
     Ok(sqlx::query_as(
-        "SELECT *, CASE WHEN total_size = 0 THEN 100
-                        ELSE received_parts * 100 / ((total_size + part_size - 1) / part_size)
-                   END AS percent
-         FROM (SELECT u.id, us.username, u.game_folder, u.game_title, g.title AS existing_title,
-                      u.version_name, u.total_size, u.part_size, u.updated_at, u.created_at,
-                      (SELECT COUNT(*) FROM upload_parts p WHERE p.upload_id = u.id)
-                          AS received_parts
-               FROM uploads u
-               LEFT JOIN users us ON us.id = u.user_id
-               LEFT JOIN games g ON g.id = u.game_id)
-         ORDER BY created_at",
+        "SELECT u.id, us.username, u.game_folder, u.game_title, g.title AS existing_title,
+                u.version_name, u.total_size, u.updated_at,
+                (SELECT COALESCE(SUM(ub.size), 0) FROM upload_blobs ub
+                 WHERE ub.upload_id = u.id
+                   AND NOT EXISTS (SELECT 1 FROM blobs b
+                                   WHERE b.store = u.store AND b.hash = ub.hash))
+                    AS missing_bytes
+         FROM uploads u
+         LEFT JOIN users us ON us.id = u.user_id
+         LEFT JOIN games g ON g.id = u.game_id
+         ORDER BY u.created_at",
     )
     .fetch_all(pool)
     .await?)
 }
 
-async fn files(pool: &SqlitePool, id: &str) -> Result<Vec<UploadFile>> {
-    let json: String = sqlx::query_scalar("SELECT files_json FROM uploads WHERE id = ?")
+async fn manifest(pool: &SqlitePool, id: &str) -> Result<Manifest> {
+    let json: String = sqlx::query_scalar("SELECT manifest_json FROM uploads WHERE id = ?")
         .bind(id)
         .fetch_optional(pool)
         .await?
@@ -461,86 +482,73 @@ async fn files(pool: &SqlitePool, id: &str) -> Result<Vec<UploadFile>> {
     tokio::task::spawn_blocking(move || serde_json::from_str(&json))
         .await
         .map_err(|error| Error::Internal(error.to_string()))?
-        .map_err(|error| Error::Internal(format!("stored upload file list is corrupt: {error}")))
+        .map_err(|error| Error::Internal(format!("stored upload manifest is corrupt: {error}")))
+}
+
+/// Declared size of a blob this upload needs (`None` if it doesn't).
+pub async fn blob_size(pool: &SqlitePool, upload: &Upload, hash: &str) -> Result<Option<u64>> {
+    let size: Option<i64> =
+        sqlx::query_scalar("SELECT size FROM upload_blobs WHERE upload_id = ? AND hash = ?")
+            .bind(&upload.id)
+            .bind(hash)
+            .fetch_optional(pool)
+            .await?;
+    Ok(size.map(|size| size.max(0) as u64))
 }
 
 // -------------------------------------------------------------- writing
 
-/// Where the bytes `[start, start + len)` of the upload stream go:
-/// `(file index, offset in file, offset in part, length)`.
-fn segments(files: &[UploadFile], start: u64, len: u64) -> Vec<(usize, u64, u64, u64)> {
-    let end = start + len;
-    let mut segments = Vec::new();
-    let mut file_start = 0u64;
-    for (index, file) in files.iter().enumerate() {
-        let file_end = file_start + file.size;
-        if file_end > start && file_start < end && file.size > 0 {
-            let from = start.max(file_start);
-            let to = end.min(file_end);
-            segments.push((index, from - file_start, from - start, to - from));
-        }
-        if file_end >= end {
-            break;
-        }
-        file_start = file_end;
-    }
-    segments
-}
-
-/// Verify and store one part. Nothing touches the disk unless the bytes
-/// match the hash the client sent.
-pub async fn write_part(
+/// Check and store one blob of `size` bytes received into `temp` (which is
+/// consumed). Sending a blob the store already has is fine.
+pub async fn put_blob(
     state: &AppState,
     upload: &Upload,
-    part: u64,
-    bytes: Vec<u8>,
-    sha256: &str,
+    hash: &str,
+    size: u64,
+    temp: &Path,
 ) -> Result<()> {
-    let (start, len) = upload.part_range(part).ok_or(Error::NotFound)?;
-    if bytes.len() as u64 != len {
+    let result = put_blob_inner(state, upload, hash, size, temp).await;
+    let _ = tokio::fs::remove_file(temp).await;
+    result
+}
+
+async fn put_blob_inner(
+    state: &AppState,
+    upload: &Upload,
+    hash: &str,
+    size: u64,
+    temp: &Path,
+) -> Result<()> {
+    let _slot = BLOB_SLOTS
+        .acquire()
+        .await
+        .map_err(|error| Error::Internal(error.to_string()))?;
+    let bytes = tokio::fs::read(temp).await?;
+    if bytes.len() as u64 != size {
         return Err(Error::bad_request(format!(
-            "part {part} must be exactly {len} bytes, got {}",
-            bytes.len()
+            "this blob must be {size} bytes"
         )));
     }
     let (actual, bytes) =
         tokio::task::spawn_blocking(move || (hex::encode(Sha256::digest(&bytes)), bytes))
             .await
             .map_err(|error| Error::Internal(error.to_string()))?;
-    if !actual.eq_ignore_ascii_case(sha256.trim()) {
-        return Err(Error::bad_request(format!(
-            "part {part} doesn't match its SHA-256; send it again"
-        )));
+    if actual != hash {
+        return Err(Error::bad_request(
+            "the bytes don't match the blob's SHA-256; send it again",
+        ));
     }
+    // Packs also carry a hash per file: check those too.
+    let manifest = manifest(&state.pool, &upload.id).await?;
+    if let Some(pack) = manifest.packs.iter().find(|pack| pack.sha256 == hash) {
+        content::verify_pack(&manifest, pack, &bytes)
+            .map_err(|problem| Error::bad_request(format!("invalid pack: {problem}")))?;
+    }
+    drop(bytes);
 
-    let files = files(&state.pool, &upload.id).await?;
-    let dir = staging_dir(&state.config, upload)?;
-    tokio::task::spawn_blocking(move || -> std::io::Result<()> {
-        for (index, file_offset, part_offset, length) in segments(&files, start, len) {
-            let path = file_path(&dir, &files[index].path)?;
-            let mut file = std::fs::OpenOptions::new().write(true).open(path)?;
-            file.seek(SeekFrom::Start(file_offset))?;
-            let from = part_offset as usize;
-            file.write_all(&bytes[from..from + length as usize])?;
-            // Durable before it's recorded as received.
-            file.sync_data()?;
-        }
-        Ok(())
-    })
-    .await
-    .map_err(|error| Error::Internal(error.to_string()))?
-    .map_err(|error| match error.kind() {
-        std::io::ErrorKind::NotFound => {
-            Error::Conflict("this upload was finished or cancelled".into())
-        }
-        _ => error.into(),
-    })?;
-
-    sqlx::query("INSERT OR IGNORE INTO upload_parts (upload_id, part) VALUES (?, ?)")
-        .bind(&upload.id)
-        .bind(part as i64)
-        .execute(&state.pool)
-        .await?;
+    let store = state.stores.get(&upload.store)?;
+    store.put_file(&blob_key(hash), temp).await?;
+    content::record_blob(&state.pool, store.id(), hash, size).await?;
     sqlx::query("UPDATE uploads SET updated_at = ? WHERE id = ?")
         .bind(now())
         .bind(&upload.id)
@@ -551,117 +559,35 @@ pub async fn write_part(
 
 // ------------------------------------------------------------ finishing
 
-/// `ferric.version.toml`, written next to the uploaded files so the folder
-/// describes itself (a rescan after a database loss re-imports it).
-#[derive(Serialize)]
-struct VersionFile<'a> {
-    platform: &'a str,
-    launch: &'a str,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    setup: Option<&'a str>,
-    channel: &'a str,
-    current: bool,
-}
-
-#[derive(Serialize)]
-struct GameFile<'a> {
-    title: &'a str,
-}
-
 pub struct Finished {
     pub game_id: String,
     pub version_id: String,
 }
 
-/// Move a complete upload into the library and import it.
+/// Record the uploaded version once its store has every blob.
 pub async fn finish(state: &AppState, upload: &Upload) -> Result<Finished> {
-    let (pool, config) = (&state.pool, &*state.config);
-    // Keep the scheduled scan from importing the folder under our feet.
-    let _scan = state.scan_lock.lock().await;
-
-    let received: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM upload_parts WHERE upload_id = ?")
-        .bind(&upload.id)
-        .fetch_one(pool)
-        .await?;
-    let missing = upload.part_count().saturating_sub(received as u64);
-    if missing > 0 {
+    let pool = &state.pool;
+    let missing = missing(pool, upload).await?;
+    if !missing.is_empty() {
         return Err(Error::Conflict(format!(
-            "{missing} of {} parts haven't been uploaded yet",
-            upload.part_count()
+            "{} chunk(s) or pack(s) haven't been uploaded yet",
+            missing.len()
         )));
     }
-
-    let library = config.library(&upload.library_id).ok_or_else(|| {
-        Error::Conflict(format!(
-            "library {:?} is no longer configured",
-            upload.library_id
-        ))
-    })?;
-    let staging = staging_dir(config, upload)?;
-    let game_dir = library.path.join(&upload.game_folder);
-    let target = game_dir.join(&upload.version_name);
-
-    match tokio::fs::symlink_metadata(&game_dir).await {
-        Ok(metadata) if !metadata.is_dir() => {
-            return Err(Error::Conflict(format!(
-                "{} exists in the library but isn't a folder",
-                upload.game_folder
-            )))
-        }
-        Ok(_) => {}
-        Err(_) => tokio::fs::create_dir(&game_dir).await?,
-    }
-    if tokio::fs::symlink_metadata(&target).await.is_ok() {
-        return Err(Error::Conflict(format!(
-            "{}/{} already exists in the library",
-            upload.game_folder, upload.version_name
-        )));
-    }
-
-    let version_file = toml::to_string(&VersionFile {
-        platform: &upload.platform,
-        launch: &upload.launch_command,
-        setup: upload.setup_command.as_deref(),
-        channel: &upload.channel,
-        current: upload.make_current,
-    })
-    .map_err(|error| Error::Internal(error.to_string()))?;
-    tokio::fs::write(staging.join(spec::VERSION_FILE), version_file).await?;
-    if upload.game_id.is_none() {
-        let game_file = game_dir.join(spec::GAME_FILE);
-        if let (Some(title), false) = (
-            upload.game_title.as_deref(),
-            tokio::fs::try_exists(&game_file).await?,
-        ) {
-            let text = toml::to_string(&GameFile { title })
-                .map_err(|error| Error::Internal(error.to_string()))?;
-            tokio::fs::write(game_file, text).await?;
-        }
-    }
-
-    tokio::fs::rename(&staging, &target)
-        .await
-        .map_err(|error| {
-            Error::Conflict(format!(
-                "couldn't move the upload into {}: {error}",
-                target.display()
-            ))
-        })?;
-    // The files are in the library now; the upload record is done with.
-    sqlx::query("DELETE FROM uploads WHERE id = ?")
-        .bind(&upload.id)
-        .execute(pool)
-        .await?;
+    let manifest = manifest(pool, &upload.id).await?;
 
     let game = match &upload.game_id {
         Some(id) => library::get_game(pool, id).await?,
         None => {
-            let game = library::import_game(
+            let title = upload.game_title.as_deref().unwrap_or(&upload.game_folder);
+            let game = library::insert_game(
                 pool,
-                config,
                 &upload.library_id,
                 &upload.game_folder,
-                upload.game_title.as_deref(),
+                title,
+                upload.game_title.is_some(),
+                None,
+                None,
             )
             .await?;
             state.metadata.request(pool, &game.id, false).await?;
@@ -674,9 +600,8 @@ pub async fn finish(state: &AppState, upload: &Upload) -> Result<Finished> {
         .into_iter()
         .find(|channel| channel.as_str() == upload.channel)
         .unwrap_or_default();
-    let version = library::import_version(
+    let version = library::insert_version(
         pool,
-        config,
         &game,
         NewVersion {
             name: &upload.version_name,
@@ -688,7 +613,19 @@ pub async fn finish(state: &AppState, upload: &Upload) -> Result<Finished> {
         },
     )
     .await?;
-    state.manifests.enqueue(&version.id);
+    library::store_manifest_with_content(pool, &version.id, &manifest, Some(&upload.store)).await?;
+    // Only now: until the version references its blobs, the upload keeps
+    // them from being cleaned up.
+    sqlx::query("DELETE FROM uploads WHERE id = ?")
+        .bind(&upload.id)
+        .execute(pool)
+        .await?;
+    tracing::info!(
+        game = %game.title,
+        version = %upload.version_name,
+        storage = %upload.store,
+        "upload finished"
+    );
     Ok(Finished {
         game_id: game.id,
         version_id: version.id,
@@ -697,54 +634,35 @@ pub async fn finish(state: &AppState, upload: &Upload) -> Result<Finished> {
 
 // ---------------------------------------------------------- cleaning up
 
-/// Forget an upload and delete its staging folder.
-pub async fn delete_upload(state: &AppState, upload: &Upload) -> Result<()> {
+/// Forget an upload. Blobs it stored that nothing else uses are cleaned up
+/// later.
+pub async fn delete_upload(pool: &SqlitePool, upload: &Upload) -> Result<()> {
     sqlx::query("DELETE FROM uploads WHERE id = ?")
         .bind(&upload.id)
-        .execute(&state.pool)
+        .execute(pool)
         .await?;
-    if let Ok(dir) = staging_dir(&state.config, upload) {
-        remove_dir(&dir).await?;
-    }
     Ok(())
 }
 
-async fn remove_dir(dir: &Path) -> Result<()> {
-    match tokio::fs::remove_dir_all(dir).await {
-        Ok(()) => Ok(()),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
-        Err(error) => Err(error.into()),
-    }
-}
-
-/// Delete uploads idle for longer than [`EXPIRE_AFTER`], and staging
-/// folders that no upload owns (left over from a crash or a deleted game).
+/// Delete uploads idle for longer than [`EXPIRE_AFTER`], and staging folders
+/// left by the old upload protocol.
 pub async fn expire(pool: &SqlitePool, config: &Config) -> Result<()> {
-    let cutoff = now() - EXPIRE_AFTER;
-    let expired: Vec<Upload> = sqlx::query_as(&format!(
-        "DELETE FROM uploads WHERE updated_at < ? RETURNING {UPLOAD_COLUMNS}"
-    ))
-    .bind(cutoff)
-    .fetch_all(pool)
-    .await?;
-    for upload in &expired {
-        tracing::info!(upload = %upload.id, folder = %upload.game_folder, "expired idle upload");
+    let expired: Vec<(String, String)> =
+        sqlx::query_as("DELETE FROM uploads WHERE updated_at < ? RETURNING id, game_folder")
+            .bind(now() - EXPIRE_AFTER)
+            .fetch_all(pool)
+            .await?;
+    for (id, folder) in &expired {
+        tracing::info!(upload = %id, %folder, "expired idle upload");
     }
-
-    let live: HashSet<String> = sqlx::query_scalar("SELECT id FROM uploads")
-        .fetch_all(pool)
-        .await?
-        .into_iter()
-        .collect();
     for library in &config.libraries {
-        let root = staging_root(library);
-        let Ok(mut entries) = tokio::fs::read_dir(&root).await else {
-            continue;
-        };
-        while let Some(entry) = entries.next_entry().await? {
-            let name = entry.file_name().to_string_lossy().into_owned();
-            if !live.contains(&name) {
-                remove_dir(&entry.path()).await?;
+        let legacy = library.path.join(".ferric-uploads");
+        if tokio::fs::symlink_metadata(&legacy)
+            .await
+            .is_ok_and(|meta| meta.is_dir())
+        {
+            if let Err(error) = tokio::fs::remove_dir_all(&legacy).await {
+                tracing::warn!(path = %legacy.display(), %error, "couldn't remove old upload staging folder");
             }
         }
     }
@@ -754,49 +672,64 @@ pub async fn expire(pool: &SqlitePool, config: &Config) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::library::manifest;
 
-    fn file(path: &str, size: u64) -> UploadFile {
-        UploadFile {
-            path: path.into(),
-            size,
-            executable: false,
+    fn layout() -> Layout {
+        Layout {
+            chunk_size: 4,
+            pack_threshold: 4,
+            pack_size: 8,
         }
     }
 
-    #[test]
-    fn segments_span_files() {
-        let files = [file("a", 3), file("empty", 0), file("b", 5), file("c", 2)];
-        // Stream: aaa bbbbb cc (10 bytes)
-        assert_eq!(segments(&files, 0, 4), vec![(0, 0, 0, 3), (2, 0, 3, 1)]);
-        assert_eq!(segments(&files, 4, 4), vec![(2, 1, 0, 4)]);
-        assert_eq!(segments(&files, 8, 2), vec![(3, 0, 0, 2)]);
-        assert_eq!(
-            segments(&files, 0, 10),
-            vec![(0, 0, 0, 3), (2, 0, 3, 5), (3, 0, 8, 2)]
-        );
+    fn sample() -> Manifest {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir(dir.path().join("bin")).unwrap();
+        std::fs::write(dir.path().join("bin/game"), b"0123456789").unwrap();
+        std::fs::write(dir.path().join("a.txt"), b"aa").unwrap();
+        std::fs::write(dir.path().join("b.txt"), b"bbb").unwrap();
+        std::fs::write(dir.path().join("empty"), b"").unwrap();
+        manifest::generate(dir.path(), layout()).unwrap()
     }
 
     #[test]
-    fn rejects_bad_file_lists() {
-        assert!(check_files(&[]).is_err());
-        for bad in ["../x", "/abs", "a//b", "a/./b", ""] {
-            assert!(check_files(&[file(bad, 1)]).is_err(), "{bad}");
-        }
-        assert!(check_files(&[file("a", 1), file("a", 2)]).is_err());
-        assert!(check_files(&[file("a", 1), file("a/b", 2)]).is_err());
-        assert!(check_files(&[file(spec::VERSION_FILE, 1)]).is_err());
-        assert!(check_files(&[file("a", u64::MAX), file("b", 1)]).is_err());
-        assert_eq!(
-            check_files(&[file("bin/game", 4), file("data/x", 6)]).unwrap(),
-            10
-        );
+    fn accepts_what_the_indexer_produces() {
+        let manifest = check_manifest(sample(), layout()).unwrap();
+        assert_eq!(manifest.total_size, 15);
+        assert!(!manifest.packs.is_empty());
     }
 
     #[test]
-    fn folder_names() {
-        assert!(check_folder_name("Celeste 1.4", "x").is_ok());
-        for bad in [".hidden", "a/b", "..", "", " padded "] {
-            assert!(check_folder_name(bad, "x").is_err(), "{bad:?}");
+    fn rejects_inconsistent_manifests() {
+        let broken: Vec<fn(&mut Manifest)> = vec![
+            |m| m.chunk_size = 8,
+            |m| m.files.clear(),
+            |m| m.files[0].path = "../escape".into(),
+            |m| m.files[1].path = m.files[0].path.clone(),
+            |m| {
+                let file = m
+                    .files
+                    .iter_mut()
+                    .find(|f| f.pack.is_none() && f.size > 4)
+                    .unwrap();
+                file.chunks.pop();
+            },
+            |m| {
+                let file = m.files.iter_mut().find(|f| !f.chunks.is_empty()).unwrap();
+                file.chunks[0] = "not-a-hash".into();
+            },
+            |m| m.packs[0].size += 1,
+            |m| m.packs[0].files.clear(),
+            |m| {
+                let file = m.files.iter_mut().find(|f| f.pack.is_some()).unwrap();
+                file.pack.as_mut().unwrap().offset += 1;
+            },
+            |m| m.packs[0].size = 1 << 30,
+        ];
+        for (index, breaker) in broken.into_iter().enumerate() {
+            let mut manifest = sample();
+            breaker(&mut manifest);
+            assert!(check_manifest(manifest, layout()).is_err(), "case {index}");
         }
     }
 }

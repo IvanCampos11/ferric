@@ -9,7 +9,12 @@ JSON (except chunk downloads), and report errors as:
 ```
 
 `error` is one of `bad_request`, `unauthorized`, `forbidden`, `not_found`,
-`conflict`, `too_many_requests`, `internal_error`.
+`conflict`, `too_many_requests`, `storage_unavailable`, `internal_error`.
+
+`503 storage_unavailable` means the server's storage (for example an S3
+bucket) can't be reached right now. It's temporary: retry with a backoff
+(say 30 s, then a few minutes). Cloud save uploads and downloads, and
+artwork, can return it.
 
 ## 1. Pairing (signing a client in)
 
@@ -243,6 +248,17 @@ Verify each chunk's SHA-256 before writing it.
 each index in the pack's `files`, write `size` bytes starting at that file's
 `pack.offset` to its path. Packs are at most 16 MiB.
 
+### Redirects to storage
+
+A chunk or pack request may answer `302 Found` with a `Location` pointing at
+the server's storage (an S3 bucket) instead of sending the bytes itself.
+Follow it, but **don't send the `Authorization` header to the new host**:
+the link carries its own short-lived signature (valid for an hour to start
+the download), and an extra credential makes the bucket reject it. Most HTTP
+clients already drop `Authorization` on redirects to another host (reqwest
+does). The redirected response has no `X-Ferric-*` headers, so take the
+expected hash from the manifest, as you should anyway.
+
 Because every chunk and pack is independently addressed and hashed, a
 client can:
 
@@ -313,34 +329,37 @@ upload button.
 
 | Method | Path | Description |
 |---|---|---|
-| GET    | `/uploads/targets` | Libraries, every game and its version names |
-| POST   | `/uploads` | Start an upload (`201`) |
+| GET    | `/uploads/targets` | Manifest layout, libraries, every game and its version names |
+| POST   | `/uploads` | Start an upload with the version's manifest (`201`) |
 | GET    | `/uploads` | Unfinished uploads |
-| GET    | `/uploads/{id}` | One upload, with the parts the server has |
-| PUT    | `/uploads/{id}/parts/{part}` | Send one part (`204`) |
-| POST   | `/uploads/{id}/finish` | Move it into the library and import it |
+| GET    | `/uploads/{id}` | One upload, with the blobs still missing |
+| PUT    | `/uploads/{id}/blobs/{sha256}` | Send one chunk or pack (`204`) |
+| POST   | `/uploads/{id}/finish` | Record the version; downloadable at once |
 | DELETE | `/uploads/{id}` | Cancel (`204`) |
 
-### How the bytes are sent
+### How it works
 
-Concatenate the contents of all files, in the order you listed them, into
-one logical stream (don't actually build it; just read the right ranges).
-The stream is cut into parts of `part_size` bytes (16 MiB), the last one
-shorter. Part *n* covers stream bytes `[n * part_size, min((n + 1) *
-part_size, total_size))`, which may span several small files or be a slice
-of one big file. Empty files take no bytes.
+1. The client builds the version's **manifest** (the same format it downloads,
+   see section 3) from the folder on the user's computer.
+2. It sends the manifest. The server answers with the **blobs** (chunks and
+   packs, named by their SHA-256) it doesn't have yet, in any game or
+   version of the target library's storage.
+3. The client sends only those. Each is checked against its hash, and each
+   file inside a pack against its own hash, before it's stored.
+4. It finishes: the version is ready to download immediately.
 
-This keeps a version with thousands of small files down to `total_size /
-part_size` requests, and makes resuming a matter of re-sending missing parts.
+Re-uploading a game the server already has sends nothing; a patch sends only
+the chunks and packs that changed. Resuming after a crash is asking for the
+upload again and sending what's still missing.
 
-### 1. Pick a target
+### 1. Pick a target and the layout
 
 `GET /uploads/targets`:
 
 ```json
 {
-  "part_size": 16777216,
-  "libraries": ["main"],
+  "layout": { "chunk_size": 67108864, "pack_threshold": 1048576, "pack_size": 16777216 },
+  "libraries": [ { "id": "main", "storage": "b2" } ],
   "games": [
     { "id": "game_…", "title": "Celeste", "library_id": "main",
       "folder": "Celeste", "archived": false, "versions": ["1.4.0.0-linux"] }
@@ -351,7 +370,36 @@ part_size` requests, and makes resuming a matter of re-sending missing parts.
 Use it to let the user choose an existing game or create a new one, and to
 warn early about a version name that's already taken.
 
-### 2. Start
+### 2. Build the manifest
+
+Build it exactly as the server indexes folders, so that identical files give
+identical chunks and packs (that's what makes deduplication work):
+
+1. Walk the folder depth-first. In each directory, visit entries sorted by
+   name, comparing the names' bytes. Skip symlinks and anything that isn't a
+   regular file. Paths are relative and `/`-separated.
+2. Files with `0 < size < pack_threshold` are **packed**. Everything else
+   (including empty files) is **chunked**: one SHA-256 per `chunk_size`
+   piece, none for an empty file.
+3. Packed files go into the current pack in walk order. Before adding a
+   file, if `pack.size + file.size > pack_size`, close the current pack and
+   start a new one. After adding a file, close the pack if the first byte of
+   `sha256(path)` is `0`. A pack's `sha256` is the hash of its files'
+   bytes, concatenated in order. Each packed file records `pack.index`,
+   `pack.offset` (its position in the pack) and its own `pack.sha256`.
+
+The reference implementation is `generate` in
+[`src/library/manifest.rs`](../src/library/manifest.rs): it has no server
+dependencies, so a Rust client can copy it as is. To check your own code,
+`ferric manifest <folder>` prints the manifest the server builds for a
+folder: yours should match it byte for byte (as JSON values).
+
+The server checks that the manifest is consistent (paths, chunk counts,
+pack layout, `chunk_size` equal to the layout's) and rejects it with `400`
+otherwise. A different packing still uploads fine, it just deduplicates
+less.
+
+### 3. Start
 
 ```json
 POST /uploads
@@ -365,10 +413,7 @@ POST /uploads
     "channel": "stable",
     "make_current": true
   },
-  "files": [
-    { "path": "Celeste.exe", "size": 1234567, "executable": false },
-    { "path": "Content/Dialog/English.txt", "size": 4096, "executable": false }
-  ]
+  "manifest": { "format": 2, "chunk_size": 67108864, "total_size": 0, "files": [ … ], "packs": [ … ] }
 }
 ```
 
@@ -376,14 +421,12 @@ POST /uploads
   `new_game: { "folder": "Celeste", "title": "Celeste", "library_id": "main" }`.
   `title` is optional (metadata lookups fill it in), and `library_id` is only
   needed when `targets` lists more than one library.
-* `version.name` becomes the version folder name. Like `new_game.folder`, it
-  must be a plain folder name that doesn't start with `.`.
-* `channel` defaults to `stable` and `make_current` to `true`. `setup` is
-  optional. `launch` and `setup` follow the same rules as in the admin UI.
-* `files` lists every regular file, with `/`-separated paths relative to the
-  version folder. Skip symlinks. Don't include `ferric.version.toml`, because
-  the server writes it.
-* The body may be up to 128 MiB, which is plenty for a million files.
+* `version.name` (like `new_game.folder`) must be a plain folder name that
+  doesn't start with `.`. `channel` defaults to `stable`, `make_current` to
+  `true`, `setup` is optional; `launch` and `setup` follow the same rules as
+  in the admin UI.
+* `total_size` is computed by the server; any value is fine.
+* The body may be up to 256 MiB (about a million files).
 
 The response (also returned by `GET /uploads/{id}`):
 
@@ -394,46 +437,46 @@ The response (also returned by `GET /uploads/{id}`):
   "library_id": "main",
   "game_folder": "Celeste",
   "version_name": "1.4.0.0-windows",
+  "storage": "b2",
   "total_size": 1238663,
-  "part_size": 16777216,
-  "part_count": 1,
   "file_count": 2,
-  "received_parts": [],
-  "received_bytes": 0,
-  "created_at": "2026-11-25T10:00:00Z",
-  "expires_at": "2026-12-02T10:00:00Z"
+  "blob_count": 3,
+  "missing": [ { "hash": "9f2c…", "size": 67108864 } ],
+  "missing_bytes": 67108864,
+  "created_at": "2026-11-28T10:00:00Z",
+  "expires_at": "2026-12-05T10:00:00Z"
 }
 ```
 
-Save `id` together with the file list you sent, so you can resume after a
-restart. Errors are reported before any data is sent: `409 conflict` if the
-version already exists, another upload of it is in progress, or (with
-`new_game`) the folder is already a game; `400` for invalid names or paths.
+Save `id`. Errors are reported before any data is sent: `409 conflict` if
+the version already exists, another upload of it is in progress, or (with
+`new_game`) the folder is already a game; `400` for invalid names or an
+inconsistent manifest.
 
-### 3. Send parts
+### 4. Send the missing blobs
 
 ```
-PUT /uploads/{id}/parts/{part}
-X-Ferric-Part-Sha256: <sha256 hex of this part's bytes>
+PUT /uploads/{id}/blobs/{sha256}
 Content-Type: application/octet-stream
 
-<exactly the part's bytes>
+<exactly the blob's bytes>
 ```
 
-The server checks the length and hash before writing anything. A `400`
-means the bytes didn't match, so read and send that part again. Sending a
-part twice is harmless. Parts can be sent in any order, and sending 2–4 at
-a time is a good default.
+A chunk is `size` bytes of its file starting at `chunk_index * chunk_size`;
+a pack is its files' bytes concatenated in the pack's `files` order. A `400`
+means the bytes didn't match: read the file again and resend (if it keeps
+failing, the file changed since you built the manifest: start over).
+Sending a blob twice is harmless, any order works, and 2–4 at a time is a
+good default. A blob that isn't part of this upload is refused with `400`.
 
-### 4. Resume
+### 5. Resume
 
-After a crash or a dropped connection, `GET /uploads/{id}` and send every
-part that isn't in `received_parts`. If the local files might have changed
-since the upload started (size or modification time differ from what you
-saved), cancel and start over: the server can only check each part against
-the hash you send with it. Uploads with no new part for 7 days are deleted.
+After a crash or a dropped connection, `GET /uploads/{id}` and send what's
+in `missing`. If the local files changed since the upload started, cancel
+and start over with a new manifest. Uploads with nothing new for 7 days are
+deleted.
 
-### 5. Finish
+### 6. Finish
 
 `POST /uploads/{id}/finish` returns:
 
@@ -441,14 +484,13 @@ the hash you send with it. Uploads with no new part for 7 days are deleted.
 { "game_id": "game_…", "version_id": "ver_…" }
 ```
 
-The files are moved into `<library>/<game folder>/<version name>/` with a
-generated `ferric.version.toml`, and the version is imported and indexed. It
-shows up in `GET /games/{game_id}` once indexing is done (seconds to minutes,
-depending on size). `409` means parts are missing (resume) or the version
-folder appeared in the meantime.
+The version is recorded with your manifest and is downloadable right away
+(no folder is written and nothing is re-indexed). `409` means blobs are
+still missing.
 
-`DELETE /uploads/{id}` cancels and deletes the partial upload. Admins can
-also cancel uploads from the web admin page.
+`DELETE /uploads/{id}` cancels. Blobs already sent that nothing else uses
+are cleaned up after a day. Admins can also cancel uploads from the web
+admin page.
 
 ## 5. Playtime
 

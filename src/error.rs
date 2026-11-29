@@ -28,6 +28,9 @@ pub enum Error {
     Database(#[from] sqlx::Error),
     #[error("io error: {0}")]
     Io(#[from] std::io::Error),
+    /// A store (local folder or S3 bucket) failed. Details are logged.
+    #[error("{0}")]
+    Storage(String),
     #[error("{0}")]
     Internal(String),
 }
@@ -47,6 +50,8 @@ impl Error {
             Error::BadRequest(_) => Status::BadRequest,
             Error::Conflict(_) => Status::Conflict,
             Error::TooManyRequests => Status::TooManyRequests,
+            // Usually temporary (bucket unreachable): clients should retry.
+            Error::Storage(_) => Status::ServiceUnavailable,
             Error::Database(_) | Error::Io(_) | Error::Internal(_) => Status::InternalServerError,
         }
     }
@@ -59,13 +64,16 @@ impl Error {
             Error::BadRequest(_) => "bad_request",
             Error::Conflict(_) => "conflict",
             Error::TooManyRequests => "too_many_requests",
+            Error::Storage(_) => "storage_unavailable",
             Error::Database(_) | Error::Io(_) | Error::Internal(_) => "internal_error",
         }
     }
 
     /// Message that is safe to show to the caller.
     fn public_message(&self) -> String {
-        if self.status().code >= 500 {
+        if matches!(self, Error::Storage(_)) {
+            "Storage is unavailable right now. Try again later.".into()
+        } else if self.status().code >= 500 {
             "An internal error occurred.".into()
         } else {
             self.to_string()
@@ -89,8 +97,9 @@ struct ApiErrorBody {
 impl<'r> Responder<'r, 'static> for Error {
     fn respond_to(self, request: &'r Request<'_>) -> response::Result<'static> {
         let status = self.status();
-        if status == Status::InternalServerError {
-            tracing::error!(error = %self, path = %request.uri(), "request failed");
+        if status.code >= 500 {
+            // Path only: query strings can carry tokens (e.g. invite links).
+            tracing::error!(error = %self, path = %request.uri().path(), "request failed");
         }
 
         let message = self.public_message();

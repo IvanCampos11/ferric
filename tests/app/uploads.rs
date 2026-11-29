@@ -1,46 +1,79 @@
-//! Uploading versions from an admin's desktop client.
+//! Uploading versions from an admin's desktop client: a manifest first,
+//! then only the chunks and packs the server doesn't have.
 
-use rocket::http::{ContentType, Header, Status};
+use std::collections::HashMap;
+use std::path::Path;
+
+use ferric::library::manifest::{self, Layout, Manifest};
+use rocket::http::{ContentType, Status};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 
 use super::{bearer, TestApp};
 
-/// (path, contents, executable). Concatenated: 18 bytes = 3 parts of 8.
-const FILES: &[(&str, &[u8], bool)] = &[
-    ("bin/game", b"0123456789", true),
-    ("data/a.txt", b"abc", false),
-    ("empty", b"", false),
-    ("data/b.txt", b"hello", false),
+/// Small files (under 8 bytes) are packed; packs hold up to 32 bytes.
+pub(super) fn layout() -> Layout {
+    Layout {
+        chunk_size: 8,
+        pack_threshold: 8,
+        pack_size: 32,
+    }
+}
+
+pub(super) async fn app() -> TestApp {
+    TestApp::with_layout(layout()).await
+}
+
+/// A game folder outside the library, as the admin has it on their PC.
+pub(super) fn source(files: &[(&str, &[u8])]) -> tempfile::TempDir {
+    let dir = tempfile::tempdir().unwrap();
+    for (path, bytes) in files {
+        let path = dir.path().join(path);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, bytes).unwrap();
+    }
+    dir
+}
+
+pub(super) const GAME: &[(&str, &[u8])] = &[
+    ("bin/game", b"0123456789abcdefXYZ"), // 3 chunks
+    ("data/a.txt", b"aa"),                // packed
+    ("data/b.txt", b"bbbb"),              // packed
+    ("empty", b""),
+    ("readme", b"read me!"), // exactly one chunk
 ];
 
-fn stream() -> Vec<u8> {
-    FILES
-        .iter()
-        .flat_map(|(_, bytes, _)| bytes.iter().copied())
-        .collect()
+/// Every blob of a manifest, by hash, built from the source folder the way
+/// a client would.
+pub(super) fn blobs(dir: &Path, manifest: &Manifest) -> HashMap<String, Vec<u8>> {
+    let mut blobs = HashMap::new();
+    for file in &manifest.files {
+        let bytes = std::fs::read(dir.join(&file.path)).unwrap();
+        for (index, hash) in file.chunks.iter().enumerate() {
+            let (offset, len) = file.chunk_range(manifest.chunk_size, index).unwrap();
+            blobs.insert(
+                hash.clone(),
+                bytes[offset as usize..(offset + len) as usize].to_vec(),
+            );
+        }
+    }
+    for pack in &manifest.packs {
+        let mut bytes = Vec::new();
+        for &member in &pack.files {
+            bytes.extend(std::fs::read(dir.join(&manifest.files[member].path)).unwrap());
+        }
+        blobs.insert(pack.sha256.clone(), bytes);
+    }
+    blobs
 }
 
-fn file_list() -> Value {
-    FILES
-        .iter()
-        .map(|(path, bytes, executable)| {
-            json!({ "path": path, "size": bytes.len(), "executable": executable })
-        })
-        .collect()
-}
-
-fn sha(bytes: &[u8]) -> String {
-    hex::encode(Sha256::digest(bytes))
-}
-
-async fn admin_client(app: &TestApp) -> String {
+pub(super) async fn admin_client(app: &TestApp) -> String {
     app.user("admin", true).await;
     app.login("admin").await;
     app.pair_client("Uploader").await
 }
 
-async fn create(app: &TestApp, token: &str, body: Value) -> (Status, Value) {
+pub(super) async fn create(app: &TestApp, token: &str, body: Value) -> (Status, Value) {
     let response = app
         .client
         .post("/api/v1/client/uploads")
@@ -54,85 +87,185 @@ async fn create(app: &TestApp, token: &str, body: Value) -> (Status, Value) {
     (status, serde_json::from_str(&body).unwrap_or(Value::Null))
 }
 
-fn new_game_upload(folder: &str, version: &str) -> Value {
+pub(super) fn new_game(folder: &str, version: &str, manifest: &Manifest) -> Value {
     json!({
         "new_game": { "folder": folder, "title": "Uploaded Game" },
         "version": { "name": version, "platform": "linux", "launch": "bin/game --fullscreen" },
-        "files": file_list(),
+        "manifest": manifest,
     })
 }
 
-async fn put_part(
-    app: &TestApp,
-    token: &str,
-    id: &str,
-    part: u64,
-    bytes: &[u8],
-    hash: &str,
-) -> Status {
+pub(super) async fn put(app: &TestApp, token: &str, id: &str, hash: &str, bytes: &[u8]) -> Status {
     app.client
-        .put(format!("/api/v1/client/uploads/{id}/parts/{part}"))
+        .put(format!("/api/v1/client/uploads/{id}/blobs/{hash}"))
         .header(bearer(token))
-        .header(Header::new("X-Ferric-Part-Sha256", hash.to_string()))
         .body(bytes)
         .dispatch()
         .await
         .status()
 }
 
-async fn send_part(app: &TestApp, token: &str, id: &str, part: u64) -> Status {
-    let stream = stream();
-    let start = (part as usize * 8).min(stream.len());
-    let bytes = &stream[start..(start + 8).min(stream.len())];
-    put_part(app, token, id, part, bytes, &sha(bytes)).await
+pub(super) fn missing(upload: &Value) -> Vec<String> {
+    let mut hashes: Vec<String> = upload["missing"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|blob| blob["hash"].as_str().unwrap().to_string())
+        .collect();
+    hashes.sort();
+    hashes
+}
+
+/// Upload everything the server asks for and finish. Returns the response.
+pub(super) async fn upload_all(
+    app: &TestApp,
+    token: &str,
+    body: Value,
+    blobs: &HashMap<String, Vec<u8>>,
+) -> Value {
+    let (status, upload) = create(app, token, body).await;
+    assert_eq!(status, Status::Created, "{upload}");
+    let id = upload["id"].as_str().unwrap();
+    for hash in missing(&upload) {
+        assert_eq!(
+            put(app, token, id, &hash, &blobs[&hash]).await,
+            Status::NoContent
+        );
+    }
+    let (status, finished) = app
+        .api_post(
+            &format!("/api/v1/client/uploads/{id}/finish"),
+            Some(token),
+            json!({}),
+        )
+        .await;
+    assert_eq!(status, Status::Ok, "{finished}");
+    finished
+}
+
+async fn get_bytes(app: &TestApp, token: &str, uri: &str) -> Vec<u8> {
+    let response = app
+        .client
+        .get(uri.to_string())
+        .header(bearer(token))
+        .dispatch()
+        .await;
+    assert_eq!(response.status(), Status::Ok, "{uri}");
+    response.into_bytes().await.unwrap()
+}
+
+/// Download a version like a client: every chunk and pack, verified, and
+/// rebuilt into files. Returns path → bytes.
+pub(super) async fn download(
+    app: &TestApp,
+    token: &str,
+    version_id: &str,
+) -> HashMap<String, Vec<u8>> {
+    let (status, body) = app
+        .api_get(
+            &format!("/api/v1/client/versions/{version_id}/manifest"),
+            token,
+        )
+        .await;
+    assert_eq!(status, Status::Ok, "{body}");
+    let manifest: Manifest = serde_json::from_value(body["manifest"].clone()).unwrap();
+    let mut packs = Vec::new();
+    for (index, pack) in manifest.packs.iter().enumerate() {
+        let bytes = get_bytes(
+            app,
+            token,
+            &format!("/api/v1/client/versions/{version_id}/packs/{index}"),
+        )
+        .await;
+        assert_eq!(hex::encode(Sha256::digest(&bytes)), pack.sha256);
+        packs.push(bytes);
+    }
+    let mut files = HashMap::new();
+    for (index, file) in manifest.files.iter().enumerate() {
+        let mut bytes = Vec::new();
+        if let Some(packed) = &file.pack {
+            let start = packed.offset as usize;
+            bytes.extend_from_slice(&packs[packed.index][start..start + file.size as usize]);
+        } else {
+            for (chunk, hash) in file.chunks.iter().enumerate() {
+                let piece = get_bytes(
+                    app,
+                    token,
+                    &format!("/api/v1/client/versions/{version_id}/files/{index}/chunks/{chunk}"),
+                )
+                .await;
+                assert_eq!(&hex::encode(Sha256::digest(&piece)), hash);
+                bytes.extend(piece);
+            }
+        }
+        assert_eq!(bytes.len() as u64, file.size);
+        files.insert(file.path.clone(), bytes);
+    }
+    files
 }
 
 #[rocket::async_test]
 async fn upload_a_new_game_and_install_it() {
-    let app = TestApp::new().await;
+    let app = app().await;
     let token = admin_client(&app).await;
+    let dir = source(GAME);
+    let manifest = manifest::generate(dir.path(), layout()).unwrap();
+    assert!(!manifest.packs.is_empty(), "the sample exercises packs");
+    let blobs = blobs(dir.path(), &manifest);
 
-    let (status, upload) = create(&app, &token, new_game_upload("Uploaded", "1.0")).await;
+    let (status, upload) = create(&app, &token, new_game("Uploaded", "1.0", &manifest)).await;
     assert_eq!(status, Status::Created, "{upload}");
     let id = upload["id"].as_str().unwrap().to_string();
-    assert_eq!(upload["total_size"], 18);
-    assert_eq!(upload["part_size"], 8);
-    assert_eq!(upload["part_count"], 3);
-    assert_eq!(upload["received_parts"], json!([]));
-    let staging = app.library_path().join(".ferric-uploads").join(&id);
-    assert!(staging.join("bin/game").exists());
+    assert_eq!(upload["storage"], "library-main");
+    assert_eq!(upload["total_size"], 33);
+    let needed = missing(&upload);
+    assert_eq!(needed.len() as i64, upload["blob_count"].as_i64().unwrap());
+    let mut expected: Vec<String> = blobs.keys().cloned().collect();
+    expected.sort();
+    assert_eq!(needed, expected);
 
     // The same target can't be uploaded twice at once.
-    let (status, _) = create(&app, &token, new_game_upload("Uploaded", "1.0")).await;
+    let (status, _) = create(&app, &token, new_game("Uploaded", "1.0", &manifest)).await;
     assert_eq!(status, Status::Conflict);
 
-    // Bad parts are rejected without being recorded.
-    let stream = stream();
+    // Bad blobs are refused and nothing is recorded.
+    let first = &needed[0];
+    let mut wrong = blobs[first].clone();
+    wrong[0] ^= 1;
     assert_eq!(
-        put_part(&app, &token, &id, 1, &stream[8..16], &sha(b"wrong")).await,
+        put(&app, &token, &id, first, &wrong).await,
         Status::BadRequest
     );
     assert_eq!(
-        put_part(&app, &token, &id, 1, &stream[8..15], &sha(&stream[8..15])).await,
+        put(&app, &token, &id, first, &blobs[first][1..]).await,
         Status::BadRequest,
-        "short part"
+        "short"
+    );
+    let stranger = "ab".repeat(32);
+    assert_eq!(
+        put(&app, &token, &id, &stranger, b"x").await,
+        Status::BadRequest
     );
     assert_eq!(
-        put_part(&app, &token, &id, 1, &stream[8..18], &sha(&stream[8..18])).await,
-        Status::BadRequest,
-        "long part"
+        put(&app, &token, &id, "NOT-A-HASH", b"x").await,
+        Status::BadRequest
     );
-    assert_eq!(send_part(&app, &token, &id, 3).await, Status::NotFound);
 
-    // Out of order, with a retry, and resumable status in between.
-    assert_eq!(send_part(&app, &token, &id, 2).await, Status::NoContent);
-    assert_eq!(send_part(&app, &token, &id, 0).await, Status::NoContent);
+    // Send all but one, with a retry: resumable from the status.
+    for hash in &needed[1..] {
+        assert_eq!(
+            put(&app, &token, &id, hash, &blobs[hash]).await,
+            Status::NoContent
+        );
+    }
+    assert_eq!(
+        put(&app, &token, &id, &needed[1], &blobs[&needed[1]]).await,
+        Status::NoContent
+    );
     let (_, status_body) = app
         .api_get(&format!("/api/v1/client/uploads/{id}"), &token)
         .await;
-    assert_eq!(status_body["received_parts"], json!([0, 2]));
-    assert_eq!(status_body["received_bytes"], 10);
-
+    assert_eq!(missing(&status_body), vec![first.clone()]);
     let (status, _) = app
         .api_post(
             &format!("/api/v1/client/uploads/{id}/finish"),
@@ -140,28 +273,21 @@ async fn upload_a_new_game_and_install_it() {
             json!({}),
         )
         .await;
-    assert_eq!(status, Status::Conflict, "a part is still missing");
+    assert_eq!(status, Status::Conflict, "a blob is still missing");
 
-    // Admins see it in progress, and a scan meanwhile ignores the staging folder.
+    // Admins see it in progress; a scan meanwhile imports nothing.
     let (_, dashboard) = app.get_text("/admin").await;
-    assert!(dashboard.contains("desktop client"));
-    assert!(
-        dashboard.contains("Uploaded Game") && dashboard.contains("66%"),
-        "{dashboard}"
-    );
+    assert!(dashboard.contains("desktop client") && dashboard.contains("Uploaded Game"));
     app.post_form("/admin/scan", &[]).await;
     assert!(ferric::library::list_games(&app.pool, true)
         .await
         .unwrap()
         .is_empty());
 
-    assert_eq!(send_part(&app, &token, &id, 1).await, Status::NoContent);
     assert_eq!(
-        send_part(&app, &token, &id, 1).await,
-        Status::NoContent,
-        "retries are fine"
+        put(&app, &token, &id, first, &blobs[first]).await,
+        Status::NoContent
     );
-
     let (status, finished) = app
         .api_post(
             &format!("/api/v1/client/uploads/{id}/finish"),
@@ -170,79 +296,54 @@ async fn upload_a_new_game_and_install_it() {
         )
         .await;
     assert_eq!(status, Status::Ok, "{finished}");
+    let game_id = finished["game_id"].as_str().unwrap();
     let version_id = finished["version_id"].as_str().unwrap();
-    assert_eq!(app.wait_for_manifest(version_id).await, "ready");
-    assert!(!staging.exists());
     let (status, _) = app
         .api_get(&format!("/api/v1/client/uploads/{id}"), &token)
         .await;
     assert_eq!(status, Status::NotFound);
 
-    // The files are in the library, described, and installable.
-    let version_dir = app.library_path().join("Uploaded/1.0");
-    for (path, bytes, _) in FILES {
-        assert_eq!(
-            std::fs::read(version_dir.join(path)).unwrap(),
-            *bytes,
-            "{path}"
-        );
+    // Ready at once, served from the library's hidden store, no folder.
+    let version = ferric::library::get_version(&app.pool, version_id)
+        .await
+        .unwrap();
+    assert!(version.is_ready() && version.is_current);
+    assert_eq!(version.content_store.as_deref(), Some("library-main"));
+    assert!(!app.library_path().join("Uploaded").exists());
+    let downloaded = download(&app, &token, version_id).await;
+    for (path, bytes) in GAME {
+        assert_eq!(downloaded[*path], *bytes, "{path}");
     }
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let mode = std::fs::metadata(version_dir.join("bin/game"))
-            .unwrap()
-            .permissions()
-            .mode();
-        assert_ne!(mode & 0o111, 0, "executable bit kept");
-    }
-    let spec = std::fs::read_to_string(version_dir.join("ferric.version.toml")).unwrap();
-    assert!(
-        spec.contains("launch = \"bin/game --fullscreen\""),
-        "{spec}"
-    );
-    let game_spec =
-        std::fs::read_to_string(app.library_path().join("Uploaded/ferric.game.toml")).unwrap();
-    assert!(game_spec.contains("Uploaded Game"));
-
-    let game_id = finished["game_id"].as_str().unwrap();
     let (_, game) = app
         .api_get(&format!("/api/v1/client/games/{game_id}"), &token)
         .await;
     assert_eq!(game["title"], "Uploaded Game");
-    assert_eq!(game["versions"][0]["is_current"], true);
     assert_eq!(
         game["versions"][0]["launch_command"],
         "bin/game --fullscreen"
     );
-    let (_, manifest) = app
-        .api_get(
-            &format!("/api/v1/client/versions/{version_id}/manifest"),
-            &token,
-        )
-        .await;
-    let paths: Vec<&str> = manifest["manifest"]["files"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|file| file["path"].as_str().unwrap())
-        .collect();
-    assert_eq!(paths, vec!["bin/game", "data/a.txt", "data/b.txt", "empty"]);
 
-    // Uploading the same version name to the existing game is refused;
-    // a new one is fine and shows up next to it.
+    // Scans don't trip over a game without a folder.
+    app.post_form("/admin/scan", &[]).await;
+    let report = app.get_text("/admin").await.1;
+    assert!(!report.contains("No such file"), "{report}");
+    let (_, admin_game) = app.get_text(&format!("/admin/games/{game_id}")).await;
+    assert!(admin_game.contains("in storage library-main"));
+    assert!(!admin_game.contains("Re-index"), "nothing to re-index");
+
+    // Same version name again: refused. Same folder as a new game: refused.
     let (status, _) = create(
         &app,
         &token,
         json!({
             "game_id": game_id,
             "version": { "name": "1.0", "platform": "linux", "launch": "bin/game" },
-            "files": file_list(),
+            "manifest": manifest,
         }),
     )
     .await;
     assert_eq!(status, Status::Conflict);
-    let (status, _) = create(&app, &token, new_game_upload("Uploaded", "2.0")).await;
+    let (status, _) = create(&app, &token, new_game("Uploaded", "2.0", &manifest)).await;
     assert_eq!(
         status,
         Status::Conflict,
@@ -250,22 +351,118 @@ async fn upload_a_new_game_and_install_it() {
     );
 
     let (_, targets) = app.api_get("/api/v1/client/uploads/targets", &token).await;
-    assert_eq!(targets["libraries"], json!(["main"]));
-    assert_eq!(targets["games"][0]["id"], game_id);
+    assert_eq!(targets["layout"]["chunk_size"], 8);
+    assert_eq!(targets["libraries"][0]["storage"], "library-main");
     assert_eq!(targets["games"][0]["versions"], json!(["1.0"]));
 }
 
 #[rocket::async_test]
-async fn cancelling_and_validation() {
-    let app = TestApp::new().await;
+async fn patches_only_send_what_changed() {
+    let app = app().await;
     let token = admin_client(&app).await;
+    let v1 = source(GAME);
+    let m1 = manifest::generate(v1.path(), layout()).unwrap();
+    let finished = upload_all(
+        &app,
+        &token,
+        new_game("Game", "1.0", &m1),
+        &blobs(v1.path(), &m1),
+    )
+    .await;
+    let game_id = finished["game_id"].as_str().unwrap().to_string();
 
-    let (status, upload) = create(&app, &token, new_game_upload("Cancelled", "1.0")).await;
+    // 1.1 changes the middle chunk of bin/game and nothing else.
+    let mut patched: Vec<(&str, &[u8])> = GAME.to_vec();
+    patched[0] = ("bin/game", b"01234567ABCDEFGHXYZ");
+    let v2 = source(&patched);
+    let m2 = manifest::generate(v2.path(), layout()).unwrap();
+    let blobs2 = blobs(v2.path(), &m2);
+    let (status, upload) = create(
+        &app,
+        &token,
+        json!({
+            "game_id": game_id,
+            "version": { "name": "1.1", "platform": "linux", "launch": "bin/game" },
+            "manifest": m2,
+        }),
+    )
+    .await;
+    assert_eq!(status, Status::Created, "{upload}");
+    assert_eq!(
+        missing(&upload),
+        vec![hex::encode(Sha256::digest(b"ABCDEFGH"))]
+    );
+    assert_eq!(upload["missing_bytes"], 8);
+    let id = upload["id"].as_str().unwrap();
+    for hash in missing(&upload) {
+        assert_eq!(
+            put(&app, &token, id, &hash, &blobs2[&hash]).await,
+            Status::NoContent
+        );
+    }
+    let (status, finished) = app
+        .api_post(
+            &format!("/api/v1/client/uploads/{id}/finish"),
+            Some(&token),
+            json!({}),
+        )
+        .await;
+    assert_eq!(status, Status::Ok);
+    let downloaded = download(&app, &token, finished["version_id"].as_str().unwrap()).await;
+    assert_eq!(downloaded["bin/game"], b"01234567ABCDEFGHXYZ");
+    assert_eq!(downloaded["data/a.txt"], b"aa");
+}
+
+#[rocket::async_test]
+async fn packs_are_checked_file_by_file() {
+    let app = app().await;
+    let token = admin_client(&app).await;
+    let dir = source(GAME);
+    let mut manifest = manifest::generate(dir.path(), layout()).unwrap();
+    let blobs = blobs(dir.path(), &manifest);
+    // Lie about one packed file's hash: the pack's own hash still matches.
+    let packed = manifest
+        .files
+        .iter_mut()
+        .find(|f| f.pack.is_some())
+        .unwrap();
+    packed.pack.as_mut().unwrap().sha256 = "cd".repeat(32);
+    let pack_hash = manifest.packs[packed.pack.as_ref().unwrap().index]
+        .sha256
+        .clone();
+
+    let (status, upload) = create(&app, &token, new_game("Liar", "1.0", &manifest)).await;
     assert_eq!(status, Status::Created);
     let id = upload["id"].as_str().unwrap();
-    assert_eq!(send_part(&app, &token, id, 0).await, Status::NoContent);
-    let staging = app.library_path().join(".ferric-uploads").join(id);
-    assert!(staging.exists());
+    assert_eq!(
+        put(&app, &token, id, &pack_hash, &blobs[&pack_hash]).await,
+        Status::BadRequest
+    );
+}
+
+#[rocket::async_test]
+async fn validation_permissions_cancelling_and_expiry() {
+    let app = app().await;
+    let token = admin_client(&app).await;
+    let dir = source(GAME);
+    let manifest = manifest::generate(dir.path(), layout()).unwrap();
+
+    let mut wrong_chunk_size = manifest.clone();
+    wrong_chunk_size.chunk_size = 4;
+    let mut escape = manifest.clone();
+    escape.files[0].path = "../escape".into();
+    for broken in [wrong_chunk_size, escape] {
+        let (status, body) = create(&app, &token, new_game("Bad", "1.0", &broken)).await;
+        assert_eq!(status, Status::BadRequest, "{body}");
+    }
+    for (folder, version) in [(".hidden", "1.0"), ("Game", "../1.0"), ("a/b", "1.0")] {
+        let (status, _) = create(&app, &token, new_game(folder, version, &manifest)).await;
+        assert_eq!(status, Status::BadRequest, "{folder} {version}");
+    }
+
+    // Cancel from the client and from the dashboard.
+    let (_, upload) = create(&app, &token, new_game("Cancelled", "1.0", &manifest)).await;
+    let id = upload["id"].as_str().unwrap();
     let response = app
         .client
         .delete(format!("/api/v1/client/uploads/{id}"))
@@ -273,85 +470,39 @@ async fn cancelling_and_validation() {
         .dispatch()
         .await;
     assert_eq!(response.status(), Status::NoContent);
-    assert!(!staging.exists());
-    assert_eq!(send_part(&app, &token, id, 1).await, Status::NotFound);
-
-    // Admins can cancel stuck uploads from the dashboard too.
-    let (_, upload) = create(&app, &token, new_game_upload("Stuck", "1.0")).await;
+    assert_eq!(
+        put(&app, &token, id, &"ab".repeat(32), b"x").await,
+        Status::NotFound
+    );
+    let (_, upload) = create(&app, &token, new_game("Stuck", "1.0", &manifest)).await;
     let id = upload["id"].as_str().unwrap();
     let response = app
         .post_form(&format!("/admin/uploads/{id}/cancel"), &[])
         .await;
     assert_eq!(super::location(&response), "/admin");
-    assert!(!app.library_path().join(".ferric-uploads").join(id).exists());
 
-    for files in [
-        json!([{ "path": "../escape", "size": 1 }]),
-        json!([{ "path": "/etc/passwd", "size": 1 }]),
-        json!([{ "path": "a", "size": 1 }, { "path": "a/b", "size": 1 }]),
-        json!([{ "path": "ferric.version.toml", "size": 1 }]),
-        json!([]),
-    ] {
-        let (status, body) = create(
-            &app,
-            &token,
-            json!({
-                "new_game": { "folder": "Bad" },
-                "version": { "name": "1.0", "platform": "linux", "launch": "game" },
-                "files": files,
-            }),
-        )
-        .await;
-        assert_eq!(status, Status::BadRequest, "{files} {body}");
-    }
-    for (folder, version) in [(".hidden", "1.0"), ("Game", "../1.0"), ("a/b", "1.0")] {
-        let (status, _) = create(&app, &token, new_game_upload(folder, version)).await;
-        assert_eq!(status, Status::BadRequest, "{folder} {version}");
-    }
-    assert!(!app.library_path().join("Bad").exists());
-}
-
-#[rocket::async_test]
-async fn only_admin_clients_can_upload() {
-    let app = TestApp::new().await;
-    app.user("admin", true).await;
-    app.user("player", false).await;
-    app.login("player").await;
-    let token = app.pair_client("Player PC").await;
-
-    let (status, _) = app.api_get("/api/v1/client/uploads/targets", &token).await;
-    assert_eq!(status, Status::Forbidden);
-    let (status, _) = create(&app, &token, new_game_upload("Nope", "1.0")).await;
-    assert_eq!(status, Status::Forbidden);
-    let (status, _) = app
-        .api_get("/api/v1/client/uploads/targets", "not-a-token")
-        .await;
-    assert_eq!(status, Status::Unauthorized);
-}
-
-#[rocket::async_test]
-async fn idle_uploads_and_orphaned_folders_are_cleaned_up() {
-    let app = TestApp::new().await;
-    let token = admin_client(&app).await;
-    let (_, idle) = create(&app, &token, new_game_upload("Idle", "1.0")).await;
-    let (_, active) = create(&app, &token, new_game_upload("Active", "1.0")).await;
-    let staging = app.library_path().join(".ferric-uploads");
-    let orphan = staging.join("upl_left_over_from_a_crash");
-    std::fs::create_dir_all(orphan.join("deep")).unwrap();
-
+    // Idle uploads expire; staging folders of the old protocol go too.
+    let (_, idle) = create(&app, &token, new_game("Idle", "1.0", &manifest)).await;
     sqlx::query("UPDATE uploads SET updated_at = '2020-01-01T00:00:00Z' WHERE id = ?")
         .bind(idle["id"].as_str().unwrap())
         .execute(&app.pool)
         .await
         .unwrap();
+    let legacy = app.library_path().join(".ferric-uploads/upl_old");
+    std::fs::create_dir_all(&legacy).unwrap();
     ferric::uploads::expire(&app.pool, &app.config())
         .await
         .unwrap();
+    assert!(ferric::uploads::list(&app.pool).await.unwrap().is_empty());
+    assert!(!app.library_path().join(".ferric-uploads").exists());
 
-    assert!(!staging.join(idle["id"].as_str().unwrap()).exists());
-    assert!(!orphan.exists());
-    assert!(staging.join(active["id"].as_str().unwrap()).exists());
-    let remaining = ferric::uploads::list(&app.pool).await.unwrap();
-    assert_eq!(remaining.len(), 1);
-    assert_eq!(remaining[0].game_folder, "Active");
+    // Players can't upload.
+    app.logout().await;
+    app.user("player", false).await;
+    app.login("player").await;
+    let player = app.pair_client("Player PC").await;
+    let (status, _) = app.api_get("/api/v1/client/uploads/targets", &player).await;
+    assert_eq!(status, Status::Forbidden);
+    let (status, _) = create(&app, &player, new_game("Nope", "1.0", &manifest)).await;
+    assert_eq!(status, Status::Forbidden);
 }

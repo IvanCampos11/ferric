@@ -16,16 +16,23 @@ pub mod routes;
 
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 use sqlx::{FromRow, SqlitePool};
 use time::OffsetDateTime;
+use tokio::io::AsyncReadExt;
 
 use crate::config::Config;
 use crate::error::{Error, Result};
 use crate::library::Platform;
+use crate::storage::{SizedReader, Stores};
 use crate::util::{new_id, now, short_suffix};
+
+/// Objects younger than this are never treated as orphans: an upload puts
+/// its object in place a moment before recording it in the database.
+const ORPHAN_GRACE: Duration = Duration::from_secs(3600);
 
 #[derive(Debug, Clone, Serialize, FromRow)]
 pub struct Snapshot {
@@ -43,13 +50,17 @@ pub struct Snapshot {
     pub sha256: String,
     #[serde(with = "time::serde::rfc3339")]
     pub created_at: OffsetDateTime,
+    /// Which store holds the zip.
+    #[serde(skip)]
+    pub storage: String,
 }
 
 const SNAPSHOT_COLUMNS: &str =
-    "id, user_id, game_id, parent_id, device_name, platform, size, sha256, created_at";
+    "id, user_id, game_id, parent_id, device_name, platform, size, sha256, created_at, storage";
 
-pub fn snapshot_path(config: &Config, id: &str) -> PathBuf {
-    config.saves_dir().join(format!("{id}.zip"))
+/// Key of a snapshot's zip inside its store.
+pub fn snapshot_key(id: &str) -> String {
+    format!("saves/{id}.zip")
 }
 
 /// Snapshots of one player's saves for a game, newest (the cloud version)
@@ -78,6 +89,22 @@ pub async fn get(pool: &SqlitePool, user_id: &str, id: &str) -> Result<Snapshot>
     .ok_or(Error::NotFound)
 }
 
+/// Open a snapshot's zip for downloading.
+pub async fn open(stores: &Stores, snapshot: &Snapshot) -> Result<SizedReader> {
+    let store = stores.get(&snapshot.storage)?;
+    match store.get(&snapshot_key(&snapshot.id)).await? {
+        Some(reader) => Ok(reader),
+        None => {
+            tracing::error!(
+                snapshot = %snapshot.id,
+                storage = %snapshot.storage,
+                "save snapshot is recorded but missing from its store"
+            );
+            Err(Error::NotFound)
+        }
+    }
+}
+
 pub struct NewSnapshot<'a> {
     pub user_id: &'a str,
     pub client_id: &'a str,
@@ -99,23 +126,23 @@ pub enum Stored {
     Unchanged(Snapshot),
 }
 
-/// Where an upload is written while it arrives. Same folder as the
-/// snapshots, so moving it into place is a rename.
+/// Where an upload is written while it arrives, before it goes to a store.
 pub fn temp_path(config: &Config) -> PathBuf {
     config
-        .saves_dir()
-        .join(format!(".upload-{}-{}.tmp", new_id("t"), short_suffix()))
+        .temp_dir()
+        .join(format!("save-{}-{}.tmp", new_id("t"), short_suffix()))
 }
 
 /// Turn a fully received upload at `temp` into a snapshot. `temp` is
-/// always consumed (moved into place or deleted).
+/// always consumed (moved into a store or deleted).
 pub async fn store(
     pool: &SqlitePool,
     config: &Config,
+    stores: &Stores,
     temp: &Path,
     new: NewSnapshot<'_>,
 ) -> Result<Stored> {
-    let result = store_inner(pool, config, temp, new).await;
+    let result = store_inner(pool, config, stores, temp, new).await;
     // Gone already if it was moved into place.
     let _ = tokio::fs::remove_file(temp).await;
     result
@@ -124,6 +151,7 @@ pub async fn store(
 async fn store_inner(
     pool: &SqlitePool,
     config: &Config,
+    stores: &Stores,
     temp: &Path,
     new: NewSnapshot<'_>,
 ) -> Result<Stored> {
@@ -142,24 +170,32 @@ async fn store_inner(
         ));
     }
 
-    let history = list(pool, new.user_id, new.game_id).await?;
-    if let Some(head) = history.first() {
-        if head.sha256 == sha256 {
-            return Ok(Stored::Unchanged(head.clone()));
-        }
+    let head: Option<Snapshot> = sqlx::query_as(&format!(
+        "SELECT {SNAPSHOT_COLUMNS} FROM save_snapshots
+         WHERE user_id = ? AND game_id = ? ORDER BY seq DESC LIMIT 1"
+    ))
+    .bind(new.user_id)
+    .bind(new.game_id)
+    .fetch_optional(pool)
+    .await?;
+    if let Some(head) = head.filter(|head| head.sha256 == sha256) {
+        return Ok(Stored::Unchanged(head));
     }
 
+    // The object goes in first (durably), then the record. A crash in
+    // between leaves an orphan object, which the sweep removes later.
     let id = new_id("save");
-    let path = snapshot_path(config, &id);
-    tokio::fs::rename(temp, &path).await?;
+    let store = stores.saves();
+    let key = snapshot_key(&id);
+    store.put_file(&key, temp).await?;
 
     // Insert only if the cloud version is still the one the client started
     // from (`IS` also matches NULL = "no snapshot yet").
-    let inserted: Option<Snapshot> = sqlx::query_as(&format!(
+    let inserted = sqlx::query_as::<_, Snapshot>(&format!(
         "INSERT INTO save_snapshots
              (id, user_id, game_id, parent_id, client_id, device_name, platform, size,
-              sha256, created_at)
-         SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
+              sha256, created_at, storage)
+         SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
          WHERE ? OR (SELECT id FROM save_snapshots WHERE user_id = ? AND game_id = ?
                      ORDER BY seq DESC LIMIT 1) IS ?
          RETURNING {SNAPSHOT_COLUMNS}"
@@ -174,30 +210,34 @@ async fn store_inner(
     .bind(size as i64)
     .bind(&sha256)
     .bind(now())
+    .bind(store.id())
     .bind(new.force)
     .bind(new.user_id)
     .bind(new.game_id)
     .bind(new.parent_id)
     .fetch_optional(pool)
-    .await
-    .map_err(|error| match &error {
-        sqlx::Error::Database(db) if db.is_foreign_key_violation() => Error::NotFound,
-        _ => error.into(),
-    })
-    .inspect_err(|_| {
-        let _ = std::fs::remove_file(&path);
-    })?;
+    .await;
 
-    let Some(snapshot) = inserted else {
-        let _ = tokio::fs::remove_file(&path).await;
-        return Err(Error::Conflict(
-            "the cloud has newer saves than the ones this device started from; \
-             ask the player which to keep"
-                .into(),
-        ));
+    let snapshot = match inserted {
+        Ok(Some(snapshot)) => snapshot,
+        Ok(None) => {
+            store.delete(&key).await?;
+            return Err(Error::Conflict(
+                "the cloud has newer saves than the ones this device started from; \
+                 ask the player which to keep"
+                    .into(),
+            ));
+        }
+        Err(error) => {
+            let _ = store.delete(&key).await;
+            return Err(match &error {
+                sqlx::Error::Database(db) if db.is_foreign_key_violation() => Error::NotFound,
+                _ => error.into(),
+            });
+        }
     };
 
-    prune(pool, config, new.user_id, new.game_id).await?;
+    prune(pool, config, stores, new.user_id, new.game_id).await?;
     Ok(Stored::Created(snapshot))
 }
 
@@ -227,79 +267,200 @@ fn hash_file(path: &Path) -> std::io::Result<(u64, String, bool)> {
 }
 
 /// Keep only the newest `saves.keep` snapshots for a player and game.
-async fn prune(pool: &SqlitePool, config: &Config, user_id: &str, game_id: &str) -> Result<()> {
-    let removed: Vec<String> = sqlx::query_scalar(
+async fn prune(
+    pool: &SqlitePool,
+    config: &Config,
+    stores: &Stores,
+    user_id: &str,
+    game_id: &str,
+) -> Result<()> {
+    let removed: Vec<(String, String)> = sqlx::query_as(
         "DELETE FROM save_snapshots
          WHERE user_id = ?1 AND game_id = ?2 AND seq NOT IN (
              SELECT seq FROM save_snapshots WHERE user_id = ?1 AND game_id = ?2
              ORDER BY seq DESC LIMIT ?3)
-         RETURNING id",
+         RETURNING id, storage",
     )
     .bind(user_id)
     .bind(game_id)
     .bind(i64::from(config.saves.keep))
     .fetch_all(pool)
     .await?;
-    remove_files(config, &removed).await;
+    remove_objects(stores, &removed).await;
     Ok(())
 }
 
 /// Delete every snapshot a player has for a game.
 pub async fn delete_all(
     pool: &SqlitePool,
-    config: &Config,
+    stores: &Stores,
     user_id: &str,
     game_id: &str,
 ) -> Result<usize> {
-    let removed: Vec<String> = sqlx::query_scalar(
-        "DELETE FROM save_snapshots WHERE user_id = ? AND game_id = ? RETURNING id",
+    let removed: Vec<(String, String)> = sqlx::query_as(
+        "DELETE FROM save_snapshots WHERE user_id = ? AND game_id = ? RETURNING id, storage",
     )
     .bind(user_id)
     .bind(game_id)
     .fetch_all(pool)
     .await?;
-    remove_files(config, &removed).await;
+    remove_objects(stores, &removed).await;
     Ok(removed.len())
 }
 
-async fn remove_files(config: &Config, ids: &[String]) {
-    for id in ids {
-        if let Err(error) = tokio::fs::remove_file(snapshot_path(config, id)).await {
-            if error.kind() != std::io::ErrorKind::NotFound {
-                tracing::warn!(%id, %error, "couldn't delete save snapshot file");
-            }
+/// Best effort: anything left behind is caught by the sweep.
+async fn remove_objects(stores: &Stores, removed: &[(String, String)]) {
+    for (id, storage) in removed {
+        let result = match stores.get(storage) {
+            Ok(store) => store.delete(&snapshot_key(id)).await,
+            Err(error) => Err(error),
+        };
+        if let Err(error) = result {
+            tracing::warn!(%id, %error, "couldn't delete save snapshot");
         }
     }
 }
 
-/// Delete snapshot files no row refers to (their game or player was
-/// deleted) and uploads abandoned mid-transfer.
-pub async fn sweep(pool: &SqlitePool, config: &Config) -> Result<()> {
-    let live: HashSet<String> = sqlx::query_scalar("SELECT id FROM save_snapshots")
-        .fetch_all(pool)
-        .await?
-        .into_iter()
-        .collect();
-    let Ok(mut entries) = tokio::fs::read_dir(config.saves_dir()).await else {
-        return Ok(());
-    };
-    let stale_temp = std::time::SystemTime::now() - std::time::Duration::from_secs(24 * 3600);
-    while let Some(entry) = entries.next_entry().await? {
-        let name = entry.file_name().to_string_lossy().into_owned();
-        let orphan = match name.strip_suffix(".zip") {
-            Some(id) => !live.contains(id),
-            None if name.starts_with(".upload-") => entry
-                .metadata()
-                .await
-                .and_then(|meta| meta.modified())
-                .is_ok_and(|modified| modified < stale_temp),
-            None => false,
+/// Delete snapshot objects no record refers to (their game or player was
+/// deleted, or an upload crashed half-way) in every store, and stale
+/// temporary files. Objects younger than an hour are left alone, so an
+/// upload that is just being recorded is never mistaken for an orphan.
+pub async fn sweep(pool: &SqlitePool, config: &Config, stores: &Stores) -> Result<()> {
+    let live: HashSet<(String, String)> =
+        sqlx::query_as::<_, (String, String)>("SELECT storage, id FROM save_snapshots")
+            .fetch_all(pool)
+            .await?
+            .into_iter()
+            .collect();
+    let cutoff = now() - ORPHAN_GRACE;
+    for store in stores.all() {
+        let objects = match store.list("saves/").await {
+            Ok(objects) => objects,
+            Err(error) => {
+                tracing::warn!(%error, "couldn't list saves for cleanup");
+                continue;
+            }
         };
-        if orphan {
+        for object in objects {
+            let Some(id) = object
+                .key
+                .strip_prefix("saves/")
+                .and_then(|name| name.strip_suffix(".zip"))
+            else {
+                continue;
+            };
+            let recorded = live.contains(&(store.id().to_string(), id.to_string()));
+            if !recorded && object.modified < cutoff {
+                tracing::info!(storage = %store.id(), %id, "removing orphaned save snapshot");
+                store.delete(&object.key).await?;
+            }
+        }
+        store
+            .remove_stale_temp_files(Duration::from_secs(24 * 3600))
+            .await?;
+    }
+    remove_stale_files(&config.temp_dir(), Duration::from_secs(24 * 3600)).await;
+    Ok(())
+}
+
+/// Delete files in `dir` (not recursive) older than `age`.
+pub async fn remove_stale_files(dir: &Path, age: Duration) {
+    let Ok(mut entries) = tokio::fs::read_dir(dir).await else {
+        return;
+    };
+    let cutoff = std::time::SystemTime::now() - age;
+    while let Ok(Some(entry)) = entries.next_entry().await {
+        let old = entry
+            .metadata()
+            .await
+            .and_then(|meta| meta.modified())
+            .is_ok_and(|modified| modified < cutoff);
+        if old {
             let _ = tokio::fs::remove_file(entry.path()).await;
         }
     }
-    Ok(())
+}
+
+/// Outcome of [`migrate`].
+#[derive(Debug, Default)]
+pub struct Migrated {
+    pub moved: usize,
+    pub failed: usize,
+}
+
+/// Move every snapshot that isn't in the configured `[saves] storage` into
+/// it, checking each copy's SHA-256 before switching the record over and
+/// deleting the original.
+pub async fn migrate(pool: &SqlitePool, config: &Config, stores: &Stores) -> Result<Migrated> {
+    let target = stores.saves();
+    let pending: Vec<Snapshot> = sqlx::query_as(&format!(
+        "SELECT {SNAPSHOT_COLUMNS} FROM save_snapshots WHERE storage <> ? ORDER BY seq"
+    ))
+    .bind(target.id())
+    .fetch_all(pool)
+    .await?;
+
+    let mut report = Migrated::default();
+    for snapshot in pending {
+        match move_snapshot(pool, config, stores, &snapshot).await {
+            Ok(()) => report.moved += 1,
+            Err(error) => {
+                report.failed += 1;
+                tracing::error!(snapshot = %snapshot.id, %error, "couldn't move save snapshot");
+            }
+        }
+    }
+    Ok(report)
+}
+
+async fn move_snapshot(
+    pool: &SqlitePool,
+    config: &Config,
+    stores: &Stores,
+    snapshot: &Snapshot,
+) -> Result<()> {
+    let source = stores.get(&snapshot.storage)?;
+    let target = stores.saves();
+    let key = snapshot_key(&snapshot.id);
+    let mut reader = source
+        .get(&key)
+        .await?
+        .ok_or_else(|| Error::Internal(format!("{key} is missing from {}", source.id())))?;
+
+    // Through a temp file, checking the hash on the way.
+    tokio::fs::create_dir_all(config.temp_dir()).await?;
+    let temp = temp_path(config);
+    let result = async {
+        let mut file = tokio::fs::File::create(&temp).await?;
+        let mut hasher = Sha256::new();
+        let mut buffer = vec![0u8; 1024 * 1024];
+        loop {
+            let read = reader.read(&mut buffer).await?;
+            if read == 0 {
+                break;
+            }
+            hasher.update(&buffer[..read]);
+            tokio::io::AsyncWriteExt::write_all(&mut file, &buffer[..read]).await?;
+        }
+        drop(file);
+        if hex::encode(hasher.finalize()) != snapshot.sha256 {
+            return Err(Error::Internal(format!(
+                "{key} in {} doesn't match its recorded SHA-256; left where it is",
+                source.id()
+            )));
+        }
+        target.put_file(&key, &temp).await
+    }
+    .await;
+    let _ = tokio::fs::remove_file(&temp).await;
+    result?;
+
+    sqlx::query("UPDATE save_snapshots SET storage = ? WHERE id = ?")
+        .bind(target.id())
+        .bind(&snapshot.id)
+        .execute(pool)
+        .await?;
+    source.delete(&key).await
 }
 
 #[cfg(test)]
