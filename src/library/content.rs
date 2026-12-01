@@ -362,12 +362,16 @@ async fn copy_into(
 
 /// Versions served from their folders in libraries that have a `storage`:
 /// they still need copying (e.g. after `storage` was added to a library).
-pub async fn versions_to_ingest(pool: &SqlitePool, config: &Config) -> Result<Vec<String>> {
+pub async fn versions_to_ingest(
+    pool: &SqlitePool,
+    config: &Config,
+    stores: &Stores,
+) -> Result<Vec<String>> {
     let mut ids = Vec::new();
     for library in config
         .libraries
         .iter()
-        .filter(|library| library.storage.is_some())
+        .filter(|library| stores.library_storage(&library.id).is_some())
     {
         ids.extend(
             sqlx::query_scalar::<_, String>(

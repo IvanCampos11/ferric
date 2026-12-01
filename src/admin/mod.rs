@@ -50,6 +50,14 @@ pub fn routes() -> Vec<Route> {
         users::promote_user,
         users::demote_user,
         storage::storage_page,
+        storage::save_assignments,
+        storage::migrate,
+        storage::new_s3,
+        storage::edit_s3,
+        storage::create_s3,
+        storage::update_s3,
+        storage::test_s3,
+        storage::delete_s3,
         storage::backup_now,
     ]
 }

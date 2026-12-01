@@ -182,7 +182,9 @@ async fn files_changed_after_indexing_are_not_copied() {
     let mut config = app.config();
     config.storage.push(disk("disk2", store_dir.path()));
     config.libraries[0].storage = Some("disk2".into());
-    let stores = ferric::storage::Stores::from_config(&config).unwrap();
+    let stores = ferric::storage::Stores::load(&app.pool, &config)
+        .await
+        .unwrap();
     ferric::library::content::ingest(&app.pool, &config, &stores, &id)
         .await
         .unwrap();

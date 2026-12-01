@@ -12,6 +12,7 @@ mod playtime;
 mod saves;
 mod scan;
 mod storage;
+mod storage_admin;
 mod updates;
 mod uploads;
 
@@ -214,8 +215,14 @@ impl TestApp {
         self.config.clone()
     }
 
+    /// The running app's stores (they see changes made on the admin page).
     pub fn stores(&self) -> ferric::storage::Stores {
-        ferric::storage::Stores::from_config(&self.config).unwrap()
+        self.client
+            .rocket()
+            .state::<ferric::state::AppState>()
+            .unwrap()
+            .stores
+            .clone()
     }
 
     pub fn library_path(&self) -> &Path {

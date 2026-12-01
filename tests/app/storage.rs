@@ -2,7 +2,6 @@
 //! and full exports.
 
 use ferric::config::{Config, StorageConfig, StorageKind};
-use ferric::storage::Stores;
 use rocket::http::Status;
 use tempfile::TempDir;
 
@@ -102,7 +101,9 @@ async fn switching_stores_and_migrating_keeps_everything() {
     // The admin adds a second disk and points saves and artwork at it.
     let second = TempDir::new().unwrap();
     let config = with_second_disk(app.config(), second.path());
-    let stores = Stores::from_config(&config).unwrap();
+    let stores = ferric::storage::Stores::load(&app.pool, &config)
+        .await
+        .unwrap();
 
     // Before migrating, old objects are still found where they are.
     assert!(ferric::assets::open(&stores, &cover)
@@ -207,7 +208,7 @@ async fn export_copies_everything_and_flags_damage() {
 
     let out = TempDir::new().unwrap();
     let target = out.path().join("export");
-    let report = ferric::backup::export(&app.pool, &app.stores(), &target)
+    let report = ferric::backup::export(&app.pool, &app.config(), &app.stores(), &target)
         .await
         .unwrap();
     assert_eq!((report.saves, report.artwork), (1, 1));
@@ -229,9 +230,11 @@ async fn export_copies_everything_and_flags_damage() {
     assert_eq!(storage, "local");
 
     // Refuses to write into a folder that already has things in it.
-    assert!(ferric::backup::export(&app.pool, &app.stores(), &target)
-        .await
-        .is_err());
+    assert!(
+        ferric::backup::export(&app.pool, &app.config(), &app.stores(), &target)
+            .await
+            .is_err()
+    );
 
     // A damaged save is reported, not silently copied.
     std::fs::write(
@@ -239,8 +242,13 @@ async fn export_copies_everything_and_flags_damage() {
         b"PK\x03\x04bit rot",
     )
     .unwrap();
-    let report = ferric::backup::export(&app.pool, &app.stores(), &out.path().join("again"))
-        .await
-        .unwrap();
+    let report = ferric::backup::export(
+        &app.pool,
+        &app.config(),
+        &app.stores(),
+        &out.path().join("again"),
+    )
+    .await
+    .unwrap();
     assert_eq!(report.problems.len(), 1, "{:?}", report.problems);
 }

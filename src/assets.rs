@@ -128,7 +128,11 @@ pub async fn migrate(pool: &SqlitePool, stores: &Stores) -> Result<Migrated> {
             continue;
         }
         let mut found = false;
-        for source in stores.all().filter(|store| store.id() != target.id()) {
+        for source in stores
+            .all()
+            .into_iter()
+            .filter(|store| store.id() != target.id())
+        {
             let Some(mut reader) = source.get(&key(name)).await? else {
                 continue;
             };

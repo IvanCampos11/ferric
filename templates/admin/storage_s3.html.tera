@@ -1,0 +1,72 @@
+{% extends "admin/layout" %}
+{% block admin %}
+<div class="breadcrumbs"><a href="/admin/storage">Storage</a> / {% if editing %}{{ form.id }}{% else %}Add S3 storage{% endif %}</div>
+<div class="page-head">
+  <div>
+    <h1>{% if editing %}Edit {{ form.id }}{% else %}Add S3 storage{% endif %}</h1>
+    <p class="subtitle">Any S3-compatible provider: AWS, Backblaze B2, Cloudflare R2, Wasabi, MinIO, Garage… Saving writes, reads back and deletes a small test file, so nothing is saved unless the bucket really works.</p>
+  </div>
+</div>
+
+{% if error %}<div class="flash flash-error" role="alert">{{ error }}</div>{% endif %}
+
+<form method="post" action="{% if editing %}/admin/storage/s3/{{ form.id }}{% else %}/admin/storage/s3{% endif %}">
+<section class="panel">
+  <div class="panel-head"><h2>Bucket</h2></div>
+  <div class="setting">
+    <div><h3>Name</h3><p class="help">How Ferric refers to this storage, e.g. <code>b2</code>. It can't be changed later.</p></div>
+    <div><input name="id" value="{{ form.id }}" {% if editing %}readonly{% else %}required{% endif %} maxlength="40" pattern="[A-Za-z0-9_\-]+" placeholder="b2" aria-label="Name"></div>
+  </div>
+  <div class="setting">
+    <div><h3>Endpoint</h3>
+      <p class="help">Leave empty for AWS. Examples:<br>
+        Backblaze B2 <code>https://s3.us-west-004.backblazeb2.com</code><br>
+        Cloudflare R2 <code>https://&lt;account&gt;.r2.cloudflarestorage.com</code><br>
+        Wasabi <code>https://s3.eu-central-1.wasabisys.com</code></p></div>
+    <div><input name="endpoint" value="{{ form.endpoint }}" placeholder="https://s3.us-west-004.backblazeb2.com" aria-label="Endpoint"></div>
+  </div>
+  <div class="setting">
+    <div><h3>Bucket and region</h3><p class="help">The region is part of most endpoints (e.g. <code>us-west-004</code>); R2 uses <code>auto</code>. Empty means <code>us-east-1</code>.</p></div>
+    <div class="two-col">
+      <label>Bucket <input name="bucket" value="{{ form.bucket }}" required placeholder="my-ferric"></label>
+      <label>Region <input name="region" value="{{ form.region }}" placeholder="us-east-1"></label>
+    </div>
+  </div>
+  <div class="setting">
+    <div><h3>Folder in the bucket</h3><p class="help">Optional. Keeps Ferric's files under a prefix if the bucket is shared.</p></div>
+    <div><input name="prefix" value="{{ form.prefix }}" placeholder="ferric" aria-label="Folder in the bucket"></div>
+  </div>
+</section>
+
+<section class="panel">
+  <div class="panel-head"><div><h2>Credentials</h2><p class="muted small">Create an application key limited to this bucket where your provider allows it.</p></div></div>
+  <div class="setting">
+    <div><h3>Access key</h3><p class="help">The secret is encrypted before it's stored and is never shown again.</p></div>
+    <div class="two-col">
+      <label>Access key ID <input name="access_key_id" value="{{ form.access_key_id }}" required autocomplete="off" spellcheck="false"></label>
+      <label>Secret access key
+        <input type="password" name="secret_access_key" {% if not editing %}required{% endif %} autocomplete="new-password" placeholder="{% if editing and has_secret %}unchanged; type a new one to replace it{% endif %}"></label>
+    </div>
+  </div>
+</section>
+
+<section class="panel">
+  <div class="panel-head"><h2>Options</h2></div>
+  <div class="setting">
+    <div><h3>Downloads</h3><p class="help">Players download games straight from the bucket with short-lived signed links, so the data doesn't pass through this server. Turn off if players can't reach the endpoint.</p></div>
+    <div><label class="check"><input type="checkbox" name="redirect_downloads" value="true"{% if form.redirect_downloads %} checked{% endif %}> Send players straight to the bucket</label></div>
+  </div>
+  <div class="setting">
+    <div><h3>Compatibility</h3><p class="help">Most providers work with the defaults.</p></div>
+    <div class="stack">
+      <label class="check"><input type="checkbox" name="virtual_hosted_style" value="true"{% if form.virtual_hosted_style %} checked{% endif %}> Bucket in the host name (<code>bucket.endpoint/…</code>)</label>
+      <label class="check"><input type="checkbox" name="allow_http" value="true"{% if form.allow_http %} checked{% endif %}> Allow plain http:// (e.g. MinIO on your LAN)</label>
+    </div>
+  </div>
+  <div class="form-actions">
+    <a class="button ghost" href="/admin/storage">Cancel</a>
+    <button type="submit">{% if editing %}Test and save{% else %}Test and add{% endif %}</button>
+  </div>
+</section>
+</form>
+{% endblock admin %}

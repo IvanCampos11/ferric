@@ -723,3 +723,5 @@ progress::-moz-progress-bar { background: var(--accent); border-radius: 999px; }
 }
 
 .cell-title .small { display: block; font-weight: 400; }
+.setting > div > input:not([type="checkbox"]):not([type="file"]),
+.setting > div > select { width: 100%; max-width: 34rem; }

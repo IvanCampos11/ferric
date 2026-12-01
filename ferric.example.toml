@@ -56,6 +56,9 @@ keep = 7
 storage = "local"
 
 # Extra places to keep data. "local" (the data folder) always exists.
+# S3 buckets are easiest to add on the admin page (Admin → Storage), which
+# also chooses where saves, artwork, backups and games go; those choices
+# override the "storage" settings in this file. Local folders go here.
 # Check them with `ferric storage check`.
 #
 # [[storage]]

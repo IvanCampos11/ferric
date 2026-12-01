@@ -50,7 +50,7 @@ pub async fn run(pool: &SqlitePool, config: &Config, stores: &Stores) -> Result<
     .await;
     let _ = tokio::fs::remove_file(&temp).await;
     let key = result?;
-    prune(stores.backups(), config.backup.keep).await?;
+    prune(&stores.backups(), config.backup.keep).await?;
     tracing::info!(storage = %stores.backups().id(), %key, "database backed up");
     Ok(key)
 }
@@ -94,7 +94,12 @@ pub struct Exported {
 
 /// Write a full, self-contained copy of Ferric's data to `destination`
 /// (a new or empty folder): `ferric.db`, `saves/` and `assets/`.
-pub async fn export(pool: &SqlitePool, stores: &Stores, destination: &Path) -> Result<Exported> {
+pub async fn export(
+    pool: &SqlitePool,
+    config: &Config,
+    stores: &Stores,
+    destination: &Path,
+) -> Result<Exported> {
     if destination.exists()
         && std::fs::read_dir(destination)
             .map(|mut entries| entries.next().is_some())
@@ -151,6 +156,13 @@ pub async fn export(pool: &SqlitePool, stores: &Stores, destination: &Path) -> R
             Err(problem) => report.problems.push(format!("assets/{name}: {problem}")),
         }
     }
+    // Bucket credentials added on the admin page are encrypted with this
+    // key; the export is meant to restore everything, so it comes along.
+    let key = crate::secrets::key_path(&config.data_dir);
+    if tokio::fs::try_exists(&key).await? {
+        tokio::fs::copy(&key, crate::secrets::key_path(destination)).await?;
+    }
+
     // The export is a complete data directory on its own: point its
     // records at the files next to it, so it can be restored as is.
     let exported = crate::db::connect(&destination.join("ferric.db")).await?;

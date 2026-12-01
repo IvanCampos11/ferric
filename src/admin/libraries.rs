@@ -32,10 +32,7 @@ pub async fn libraries_page(
             .bind(&scan.id)
             .fetch_one(&state.pool)
             .await?;
-        let storage = state
-            .config
-            .library(&scan.id)
-            .and_then(|library| library.storage.clone());
+        let storage = state.stores.library_storage(&scan.id);
         libraries.push(LibraryView {
             scan,
             storage,

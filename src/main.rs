@@ -228,8 +228,8 @@ async fn run(cli: Cli) -> Result<()> {
         Command::Backup {
             destination: Some(destination),
         } => {
-            let stores = Stores::from_config(&config)?;
-            let report = ferric::backup::export(&pool, &stores, &destination).await?;
+            let stores = Stores::load(&pool, &config).await?;
+            let report = ferric::backup::export(&pool, &config, &stores, &destination).await?;
             println!(
                 "exported the database, {} cloud save(s) and {} artwork file(s) to {}",
                 report.saves,
@@ -247,7 +247,7 @@ async fn run(cli: Cli) -> Result<()> {
             }
         }
         Command::Backup { destination: None } => {
-            let stores = Stores::from_config(&config)?;
+            let stores = Stores::load(&pool, &config).await?;
             let key = ferric::backup::run(&pool, &config, &stores).await?;
             println!(
                 "database backed up to {key} in storage {:?} ({})",
@@ -257,10 +257,10 @@ async fn run(cli: Cli) -> Result<()> {
         }
 
         Command::Storage(StorageCommand::Check) => {
-            let stores = Stores::from_config(&config)?;
+            let stores = Stores::load(&pool, &config).await?;
             let mut failed = 0;
             for store in stores.all() {
-                match check_store(store).await {
+                match ferric::storage::check(&store).await {
                     Ok(()) => println!("ok      {:<12} {}", store.id(), store.describe()),
                     Err(error) => {
                         failed += 1;
@@ -275,7 +275,7 @@ async fn run(cli: Cli) -> Result<()> {
             }
         }
         Command::Storage(StorageCommand::Migrate) => {
-            let stores = Stores::from_config(&config)?;
+            let stores = Stores::load(&pool, &config).await?;
             let saves = ferric::saves::migrate(&pool, &config, &stores).await?;
             println!(
                 "cloud saves: moved {} to storage {:?}",
@@ -296,30 +296,6 @@ async fn run(cli: Cli) -> Result<()> {
                 )));
             }
         }
-    }
-    Ok(())
-}
-
-/// Round-trip a small object through a store.
-async fn check_store(store: &ferric::storage::Store) -> Result<()> {
-    use tokio::io::AsyncReadExt;
-    let key = format!("ferric-check/{}.txt", ferric::util::new_id("check"));
-    let payload = format!("ferric storage check {key}");
-    store
-        .put_bytes(&key, bytes::Bytes::from(payload.clone()))
-        .await?;
-    let mut read_back = String::new();
-    let Some(mut reader) = store.get(&key).await? else {
-        return Err(Error::Internal(
-            "wrote a test object but couldn't find it".into(),
-        ));
-    };
-    reader.read_to_string(&mut read_back).await?;
-    store.delete(&key).await?;
-    if read_back != payload {
-        return Err(Error::Internal(
-            "read back different bytes than were written".into(),
-        ));
     }
     Ok(())
 }

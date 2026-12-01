@@ -3,39 +3,87 @@
 <div class="page-head">
   <div>
     <h1>Storage</h1>
-    <p class="subtitle">Where Ferric keeps game files, cloud saves, artwork and backups. Stores are set up in <code>ferric.toml</code>; check them any time with <code>ferric storage check</code>.</p>
+    <p class="subtitle">Where Ferric keeps game files, cloud saves, artwork and backups: on this server's disk or in S3-compatible buckets.</p>
   </div>
+  <a class="button" href="/admin/storage/s3/new">Add S3 storage</a>
 </div>
 
 <section class="panel">
-  <div class="panel-head"><h2>Stores</h2></div>
+  <div class="panel-head">
+    <div><h2>Stores</h2><p class="muted small">Buckets are added here; extra local folders in <code>ferric.toml</code>.</p></div>
+  </div>
   <div class="table-wrap"><table>
-    <thead><tr><th>Store</th><th>Used for</th><th class="num">Game data</th><th class="num">Cloud saves</th><th>Status</th></tr></thead>
+    <thead><tr><th>Store</th><th>Used for</th><th class="num">Game data</th><th class="num">Cloud saves</th><th>Status</th><th></th></tr></thead>
     <tbody>
     {% for store in stores %}
       <tr>
-        <td><strong>{{ store.id }}</strong> <span class="muted small">{{ store.kind }}</span><div class="muted small mono">{{ store.location }}</div></td>
+        <td><strong>{{ store.id }}</strong> <span class="muted small">{{ store.kind }}{% if store.origin == "config" %} · ferric.toml{% elif store.origin == "built_in" %} · built in{% endif %}</span>
+          <div class="muted small mono">{{ store.location }}</div></td>
         <td>{% if store.roles | length > 0 %}<span class="tags">{% for role in store.roles %}<span class="tag">{{ role }}</span>{% endfor %}</span>{% else %}<span class="faint">not used</span>{% endif %}</td>
         <td class="num">{% if store.game_objects > 0 %}{{ store.game_bytes | bytes }}<div class="muted small">{{ store.game_objects }} object{% if store.game_objects != 1 %}s{% endif %}</div>{% else %}<span class="faint">—</span>{% endif %}</td>
         <td class="num">{% if store.snapshots > 0 %}{{ store.snapshot_bytes | bytes }}<div class="muted small">{{ store.snapshots }} snapshot{% if store.snapshots != 1 %}s{% endif %}</div>{% else %}<span class="faint">—</span>{% endif %}</td>
         <td>{% if store.problem %}<span class="badge bad">unreachable</span><div class="muted small">{{ store.problem }}</div>{% else %}<span class="badge ok">reachable</span>{% endif %}</td>
+        <td class="actions">
+          {% if store.origin == "admin" %}
+          <form method="post" action="/admin/storage/s3/{{ store.id }}/test"><button type="submit" class="small secondary">Test</button></form>
+          <a class="button small secondary" href="/admin/storage/s3/{{ store.id }}">Edit</a>
+          <form method="post" action="/admin/storage/s3/{{ store.id }}/delete"><button type="submit" class="small danger" title="Only possible when nothing uses it; files in the bucket are kept">Remove</button></form>
+          {% endif %}
+        </td>
       </tr>
     {% endfor %}
     </tbody>
   </table></div>
-  <div class="panel-foot">After pointing <code>[saves]</code> or <code>[artwork]</code> at another store, run <code>ferric storage migrate</code> to move existing files; until then they're still found where they are.</div>
+</section>
+
+<section class="panel">
+  <div class="panel-head">
+    <div><h2>Where things go</h2><p class="muted small">Choices made here override <code>ferric.toml</code> and apply immediately.</p></div>
+  </div>
+  <form method="post" action="/admin/storage/assignments">
+    <div class="setting">
+      <div><h3>Cloud saves</h3><p class="help">Players' save snapshots.</p></div>
+      <div><select name="saves" aria-label="Cloud saves">{% for id in choices %}<option value="{{ id }}"{% if id == assignments.saves %} selected{% endif %}>{{ id }}</option>{% endfor %}</select></div>
+    </div>
+    <div class="setting">
+      <div><h3>Artwork</h3><p class="help">Covers and banners.</p></div>
+      <div><select name="artwork" aria-label="Artwork">{% for id in choices %}<option value="{{ id }}"{% if id == assignments.artwork %} selected{% endif %}>{{ id }}</option>{% endfor %}</select></div>
+    </div>
+    <div class="setting">
+      <div><h3>Database backups</h3><p class="help">Pick a store on another machine (a bucket) so a dead disk doesn't take the backups with it.</p></div>
+      <div><select name="backup" aria-label="Database backups">{% for id in choices %}<option value="{{ id }}"{% if id == assignments.backups %} selected{% endif %}>{{ id }}</option>{% endfor %}</select></div>
+    </div>
+    {% for library in libraries %}
+    <div class="setting">
+      <div><h3>Games in library {{ library.id }}</h3><p class="help">With a store, imported folders are copied in, uploads go straight there and players download from it.</p></div>
+      <div><select name="library[{{ library.id }}]" aria-label="Games in library {{ library.id }}">
+        <option value=""{% if not library.storage %} selected{% endif %}>Served from its folders</option>
+        {% for id in choices %}{% if id != "local" %}<option value="{{ id }}"{% if library.storage and id == library.storage %} selected{% endif %}>{{ id }}</option>{% endif %}{% endfor %}
+      </select></div>
+    </div>
+    {% endfor %}
+    <div class="form-actions">
+      <span class="hint">New files go to the chosen stores right away. Older saves and artwork stay readable where they are until moved.</span>
+      <button type="submit">Save</button>
+    </div>
+  </form>
+  <div class="panel-foot row between">
+    <span>Move existing cloud saves and artwork into the stores chosen above. Each copy is checked before the original is deleted.</span>
+    <form method="post" action="/admin/storage/migrate" class="inline"><button type="submit" class="small secondary">Move existing files</button></form>
+  </div>
 </section>
 
 <section class="panel">
   <div class="panel-head">
     <div><h2>Database backups</h2>
-      <p class="muted small">{% if backup_interval > 0 %}Every {{ backup_interval }} hours to storage <strong>{{ backup_store }}</strong>, newest {{ backup_keep }} kept.{% else %}Automatic backups are off ([backup] interval_hours = 0).{% endif %}</p></div>
+      <p class="muted small">{% if backup_interval > 0 %}Every {{ backup_interval }} hours to storage <strong>{{ assignments.backups }}</strong>, newest {{ backup_keep }} kept.{% else %}Automatic backups are off ([backup] interval_hours = 0).{% endif %}</p></div>
     <form method="post" action="/admin/backup" class="inline"><button type="submit" class="secondary">Back up now</button></form>
   </div>
   <div class="panel-body">
     <dl class="kv">
       <dt>Latest backup</dt><dd>{% if latest_backup %}{{ latest_backup | datetime }} UTC{% else %}<span class="badge warn">none yet</span>{% endif %}</dd>
       <dt>Full export</dt><dd><code>ferric backup /path/to/folder</code> copies the database, every cloud save and all artwork, checking each file.</dd>
+      <dt>Bucket secrets</dt><dd>Encrypted with <code>secret.key</code> in the data folder, which database backups leave out on purpose. Keep a copy of it somewhere safe, or re-enter the secrets after restoring a backup.</dd>
     </dl>
   </div>
 </section>

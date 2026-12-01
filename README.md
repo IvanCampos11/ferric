@@ -182,9 +182,23 @@ outside the library.
 
 ## Storage and backups
 
-Ferric keeps three kinds of data outside the database: cloud saves, artwork,
-and database backups. Each goes to a *store*: the built-in `local` store
-(the data folder), or one you declare:
+Ferric keeps game files, cloud saves, artwork and database backups in
+*stores*: the built-in `local` store (the data folder), extra folders, or
+S3-compatible buckets.
+
+**The easy way: the admin page.** Under **Admin → Storage**, *Add S3 storage*
+takes the endpoint, bucket and access key (with examples for Backblaze B2,
+Cloudflare R2 and Wasabi), writes a test file before saving anything, and
+stores the secret encrypted. *Where things go* then picks the store for cloud
+saves, artwork, backups and each library's games. Changes apply immediately,
+no restart, and override `ferric.toml`.
+
+Bucket secrets are encrypted with `data_dir/secret.key`. Scheduled database
+backups leave that file out on purpose, so a leaked backup doesn't leak
+credentials; keep a copy of it, or re-enter the secrets after a restore
+(`ferric backup <folder>` exports include it).
+
+**In `ferric.toml`** (local folders, or buckets if you prefer config files):
 
 ```toml
 [[storage]]

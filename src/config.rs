@@ -453,27 +453,8 @@ impl Config {
                 )));
             }
         }
-        for (setting, id) in [
-            ("saves.storage", &self.saves.storage),
-            ("artwork.storage", &self.artwork.storage),
-            ("backup.storage", &self.backup.storage),
-        ] {
-            if !ids.contains(id.as_str()) {
-                return Err(ConfigError::Invalid(format!(
-                    "{setting} = {id:?}, but there is no [[storage]] with that id"
-                )));
-            }
-        }
-        for library in &self.libraries {
-            if let Some(id) = &library.storage {
-                if !ids.contains(id.as_str()) {
-                    return Err(ConfigError::Invalid(format!(
-                        "library {:?} uses storage {id:?}, but there is no [[storage]] with that id",
-                        library.id
-                    )));
-                }
-            }
-        }
+        // Which stores saves, artwork, backups and libraries use is checked
+        // when the stores are built: they can also be added on the admin page.
         if self.backup.keep < 1 {
             return Err(ConfigError::Invalid(
                 "backup.keep must be at least 1".into(),
@@ -580,7 +561,6 @@ mod tests {
         assert!(!format!("{config:?}").contains("very-secret"));
 
         for bad in [
-            "[saves]\nstorage = \"missing\"",
             "[[storage]]\nid = \"local\"\nkind = \"local\"\npath = \"/x\"",
             "[[storage]]\nid = \"x\"\nkind = \"local\"",
             "[[storage]]\nid = \"x\"\nkind = \"s3\"",

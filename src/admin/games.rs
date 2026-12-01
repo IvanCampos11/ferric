@@ -177,10 +177,7 @@ pub async fn game_page(
         .find(|key| Some(*key) == tab)
         .unwrap_or("versions");
     let game = library::get_game(&state.pool, id).await?;
-    let library_storage = state
-        .config
-        .library(&game.library_id)
-        .and_then(|library| library.storage.clone());
+    let library_storage = state.stores.library_storage(&game.library_id);
     let mut versions = Vec::new();
     for version in library::list_versions(&state.pool, id).await? {
         let has_folder = match library::version_dir(&state.config, &game, &version.name) {

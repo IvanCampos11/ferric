@@ -48,7 +48,7 @@ pub async fn start(pool: SqlitePool, config: Arc<Config>, stores: Stores) -> Res
     for id in super::pending_version_ids(&pool).await? {
         queue.enqueue(id);
     }
-    for id in content::versions_to_ingest(&pool, &config).await? {
+    for id in content::versions_to_ingest(&pool, &config, &stores).await? {
         queue.enqueue_ingest(id);
     }
 
@@ -113,10 +113,7 @@ async fn build(
             );
             super::store_manifest(pool, version_id, &manifest).await?;
             // Libraries with storage keep their files there.
-            if config
-                .library(&game.library_id)
-                .is_some_and(|library| library.storage.is_some())
-            {
+            if stores.library_storage(&game.library_id).is_some() {
                 content::ingest(pool, config, stores, version_id).await?;
             }
             Ok(())

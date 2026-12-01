@@ -13,6 +13,7 @@ pub mod library;
 pub mod metadata;
 pub mod rate_limit;
 pub mod saves;
+pub mod secrets;
 pub mod state;
 pub mod storage;
 pub mod uploads;
@@ -48,7 +49,7 @@ pub async fn build_rocket(config: Config, pool: SqlitePool) -> Result<Rocket<Bui
         }
     }
 
-    let stores = storage::Stores::from_config(&config)?;
+    let stores = storage::Stores::load(&pool, &config).await?;
     tokio::fs::create_dir_all(config.temp_dir()).await?;
     let config = Arc::new(config);
     let manifests =
