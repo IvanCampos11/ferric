@@ -184,10 +184,13 @@ pub fn generate(root: &Path, layout: Layout) -> io::Result<Manifest> {
             }
             (Vec::new(), Some(packer.add(files.len(), &relative, &bytes)))
         } else {
-            (
-                hash_chunks(entry.path(), layout.chunk_size, &mut buffer)?,
-                None,
-            )
+            let (chunks, hashed) = hash_chunks(entry.path(), layout.chunk_size, &mut buffer)?;
+            if hashed != size {
+                return Err(io::Error::other(format!(
+                    "{relative} changed while it was being indexed"
+                )));
+            }
+            (chunks, None)
         };
         total_size += size;
 
@@ -292,9 +295,11 @@ fn relative_path(root: &Path, path: &Path) -> io::Result<String> {
     Ok(parts.join("/"))
 }
 
-fn hash_chunks(path: &Path, chunk_size: u64, buffer: &mut [u8]) -> io::Result<Vec<String>> {
+/// SHA-256 of each chunk, and how many bytes were read in total.
+fn hash_chunks(path: &Path, chunk_size: u64, buffer: &mut [u8]) -> io::Result<(Vec<String>, u64)> {
     let mut file = File::open(path)?;
     let mut chunks = Vec::new();
+    let mut total = 0u64;
     loop {
         let mut hasher = Sha256::new();
         let mut in_chunk = 0u64;
@@ -310,12 +315,13 @@ fn hash_chunks(path: &Path, chunk_size: u64, buffer: &mut [u8]) -> io::Result<Ve
         if in_chunk == 0 {
             break;
         }
+        total += in_chunk;
         chunks.push(hex::encode(hasher.finalize()));
         if in_chunk < chunk_size {
             break;
         }
     }
-    Ok(chunks)
+    Ok((chunks, total))
 }
 
 #[cfg(unix)]

@@ -8,6 +8,7 @@ pub mod clients;
 pub mod config;
 pub mod db;
 pub mod error;
+pub mod integrity;
 pub mod jobs;
 pub mod library;
 pub mod metadata;
@@ -85,6 +86,7 @@ pub async fn build_rocket(config: Config, pool: SqlitePool) -> Result<Rocket<Bui
         metadata,
         last_scan: Arc::new(RwLock::new(None)),
         scan_lock: Arc::new(tokio::sync::Mutex::new(())),
+        integrity_lock: Arc::new(tokio::sync::Mutex::new(())),
     };
 
     jobs::start(&state);
@@ -93,6 +95,7 @@ pub async fn build_rocket(config: Config, pool: SqlitePool) -> Result<Rocket<Bui
         .manage(state)
         .attach(Template::custom(web::customize_templates))
         .attach(web::SecurityHeaders)
+        .attach(web::CrossSiteGuard::new(&config))
         .mount("/", web::routes())
         .mount("/", auth::routes::routes())
         .mount("/", library::routes::routes())

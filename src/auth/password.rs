@@ -21,8 +21,22 @@ pub fn validate(password: &str) -> Result<()> {
     Ok(())
 }
 
+/// Each Argon2 run takes ~19 MiB and a core for a while: a flood of login
+/// attempts mustn't run hundreds at once. One per core; the rest wait.
+fn slots() -> &'static tokio::sync::Semaphore {
+    static SLOTS: OnceLock<tokio::sync::Semaphore> = OnceLock::new();
+    SLOTS.get_or_init(|| {
+        let cores = std::thread::available_parallelism().map_or(2, |n| n.get());
+        tokio::sync::Semaphore::new(cores.clamp(2, 16))
+    })
+}
+
 /// Argon2id hash. Runs on the blocking pool so it never stalls request handling.
 pub async fn hash(password: String) -> Result<String> {
+    let _slot = slots()
+        .acquire()
+        .await
+        .map_err(|error| Error::Internal(error.to_string()))?;
     tokio::task::spawn_blocking(move || {
         let salt = SaltString::generate(&mut OsRng);
         Argon2::default()
@@ -35,6 +49,10 @@ pub async fn hash(password: String) -> Result<String> {
 }
 
 pub async fn verify(password: String, stored_hash: String) -> Result<bool> {
+    let _slot = slots()
+        .acquire()
+        .await
+        .map_err(|error| Error::Internal(error.to_string()))?;
     tokio::task::spawn_blocking(move || {
         let parsed = PasswordHash::new(&stored_hash)
             .map_err(|error| Error::Internal(format!("invalid stored password hash: {error}")))?;

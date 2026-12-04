@@ -26,6 +26,10 @@ impl LocalStore {
         Self { root }
     }
 
+    pub fn root(&self) -> &Path {
+        &self.root
+    }
+
     pub fn describe(&self) -> String {
         format!("folder {}", self.root.display())
     }

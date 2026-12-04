@@ -31,6 +31,9 @@ pub enum Error {
     /// A store (local folder or S3 bucket) failed. Details are logged.
     #[error("{0}")]
     Storage(String),
+    /// Not enough disk space, or over a quota. The message is shown.
+    #[error("{0}")]
+    InsufficientStorage(String),
     #[error("{0}")]
     Internal(String),
 }
@@ -52,6 +55,7 @@ impl Error {
             Error::TooManyRequests => Status::TooManyRequests,
             // Usually temporary (bucket unreachable): clients should retry.
             Error::Storage(_) => Status::ServiceUnavailable,
+            Error::InsufficientStorage(_) => Status::InsufficientStorage,
             Error::Database(_) | Error::Io(_) | Error::Internal(_) => Status::InternalServerError,
         }
     }
@@ -65,13 +69,16 @@ impl Error {
             Error::Conflict(_) => "conflict",
             Error::TooManyRequests => "too_many_requests",
             Error::Storage(_) => "storage_unavailable",
+            Error::InsufficientStorage(_) => "insufficient_storage",
             Error::Database(_) | Error::Io(_) | Error::Internal(_) => "internal_error",
         }
     }
 
     /// Message that is safe to show to the caller.
     fn public_message(&self) -> String {
-        if matches!(self, Error::Storage(_)) {
+        if let Error::InsufficientStorage(message) = self {
+            message.clone()
+        } else if matches!(self, Error::Storage(_)) {
             "Storage is unavailable right now. Try again later.".into()
         } else if self.status().code >= 500 {
             "An internal error occurred.".into()

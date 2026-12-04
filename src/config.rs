@@ -38,6 +38,7 @@ pub struct Config {
     pub saves: SavesConfig,
     pub artwork: ArtworkConfig,
     pub backup: BackupConfig,
+    pub integrity: IntegrityConfig,
     /// Extra places to keep data: local folders or S3-compatible buckets.
     /// The built-in store `local` (the data directory) always exists.
     pub storage: Vec<StorageConfig>,
@@ -65,6 +66,10 @@ pub struct ServerConfig {
     pub ip_header: Option<String>,
     pub templates_dir: PathBuf,
     pub static_dir: PathBuf,
+    /// Refuse uploads, cloud saves and copies into local folders that would
+    /// leave less than this much free disk space, in MiB. Keeps a full disk
+    /// from taking the database down with it.
+    pub min_free_mib: u64,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -83,6 +88,10 @@ pub struct ScanConfig {
     /// Import folders that carry a `ferric.version.toml` / `ferric.game.toml`
     /// automatically during scheduled scans.
     pub auto_import: bool,
+    /// A version folder is only auto-imported once nothing in it has changed
+    /// for this many seconds, so a game that's still being copied in isn't
+    /// indexed half-way.
+    pub settle_seconds: u64,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -105,6 +114,8 @@ pub struct SavesConfig {
     pub keep: u32,
     /// Store new snapshots here (a `[[storage]]` id, or `local`).
     pub storage: String,
+    /// Most cloud save data one player may keep, in MiB (0 = no limit).
+    pub quota_mib: u64,
 }
 
 impl Default for SavesConfig {
@@ -114,6 +125,7 @@ impl Default for SavesConfig {
             max_snapshot_mib: 256,
             keep: 10,
             storage: crate::storage::LOCAL.into(),
+            quota_mib: 2048,
         }
     }
 }
@@ -151,6 +163,25 @@ impl Default for BackupConfig {
             interval_hours: 24,
             keep: 7,
             storage: crate::storage::LOCAL.into(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct IntegrityConfig {
+    /// Hours between integrity checks (re-hashing stored game files, cloud
+    /// saves and artwork). 0 turns the schedule off; "Check now" still works.
+    pub interval_hours: u64,
+    /// Read speed limit while checking, in MiB/s, so it doesn't hog the disk.
+    pub max_mib_per_second: u64,
+}
+
+impl Default for IntegrityConfig {
+    fn default() -> Self {
+        Self {
+            interval_hours: 168,
+            max_mib_per_second: 50,
         }
     }
 }
@@ -253,6 +284,7 @@ impl Default for Config {
             saves: SavesConfig::default(),
             artwork: ArtworkConfig::default(),
             backup: BackupConfig::default(),
+            integrity: IntegrityConfig::default(),
             storage: Vec::new(),
             libraries: Vec::new(),
             manifest_layout: crate::library::manifest::Layout::default(),
@@ -269,6 +301,7 @@ impl Default for ServerConfig {
             ip_header: None,
             templates_dir: PathBuf::from("templates"),
             static_dir: PathBuf::from("static"),
+            min_free_mib: 1024,
         }
     }
 }
@@ -287,6 +320,7 @@ impl Default for ScanConfig {
         Self {
             interval_minutes: 15,
             auto_import: true,
+            settle_seconds: 120,
         }
     }
 }

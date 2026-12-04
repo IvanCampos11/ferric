@@ -30,6 +30,29 @@ use crate::util::now;
 /// How long a signed download link stays valid (a download that started
 /// in time may finish later).
 const LINK_LIFETIME: Duration = Duration::from_secs(3600);
+/// Packs from folders in memory at once (each held while it's sent).
+fn pack_slots() -> &'static std::sync::Arc<tokio::sync::Semaphore> {
+    static SLOTS: std::sync::OnceLock<std::sync::Arc<tokio::sync::Semaphore>> =
+        std::sync::OnceLock::new();
+    SLOTS.get_or_init(|| std::sync::Arc::new(tokio::sync::Semaphore::new(16)))
+}
+
+/// A reader that holds a semaphore permit until it's dropped.
+struct WithPermit<R> {
+    inner: R,
+    _permit: tokio::sync::OwnedSemaphorePermit,
+}
+
+impl<R: tokio::io::AsyncRead + Unpin> tokio::io::AsyncRead for WithPermit<R> {
+    fn poll_read(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+        buf: &mut tokio::io::ReadBuf<'_>,
+    ) -> std::task::Poll<std::io::Result<()>> {
+        std::pin::Pin::new(&mut self.inner).poll_read(cx, buf)
+    }
+}
+
 /// Unreferenced blobs younger than this are kept: they may belong to an
 /// upload or copy that is just being recorded.
 const GARBAGE_GRACE: time::Duration = time::Duration::days(1);
@@ -91,12 +114,22 @@ pub async fn serve_pack(
     }
     let members = pack_members(config, game, version, manifest, pack)?;
     let size = pack.size;
+    // A pack (up to 16 MiB) is held in memory until it's sent: cap how many
+    // at once. The permit goes with the body and is released when it's done.
+    let permit = pack_slots()
+        .clone()
+        .acquire_owned()
+        .await
+        .map_err(|error| Error::Internal(error.to_string()))?;
     let bytes = tokio::task::spawn_blocking(move || read_folder_pack(&members, size))
         .await
         .map_err(|error| Error::Internal(error.to_string()))??;
     let length = bytes.len() as u64;
     Ok(Served::Body(SizedReader::new(
-        std::io::Cursor::new(bytes),
+        WithPermit {
+            inner: std::io::Cursor::new(bytes),
+            _permit: permit,
+        },
         length,
     )))
 }
@@ -302,8 +335,15 @@ async fn copy_into(
     version: &Version,
     manifest: &Manifest,
 ) -> Result<usize> {
-    let hashes: Vec<&str> = manifest.blobs().into_iter().map(|(hash, _)| hash).collect();
+    let blobs = manifest.blobs();
+    let hashes: Vec<&str> = blobs.iter().map(|(hash, _)| *hash).collect();
     let mut have = present(pool, store.id(), &hashes).await?;
+    let needed: u64 = blobs
+        .iter()
+        .filter(|(hash, _)| !have.contains(*hash))
+        .map(|(_, size)| size)
+        .sum();
+    store.ensure_room(needed, config.server.min_free_mib)?;
     let mut copied = 0;
 
     for file in &manifest.files {

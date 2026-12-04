@@ -209,3 +209,57 @@ async fn chunks_have_content_length() {
     );
     assert_eq!(response.into_bytes().await.unwrap(), b"cccc");
 }
+
+#[rocket::async_test]
+async fn reindexing_keeps_versions_downloadable_and_newest_request_wins() {
+    let app = TestApp::new().await;
+    let game_id = setup(&app).await;
+    let v1 = import_version(&app, &game_id, &[("name", "v1")]).await;
+
+    // A ready version stays ready while it's re-indexed.
+    ferric::library::request_reindex(&app.pool, &v1)
+        .await
+        .unwrap();
+    let version = ferric::library::get_version(&app.pool, &v1).await.unwrap();
+    assert!(version.is_ready() && version.reindexing);
+    let token = app.pair_client("PC").await;
+    let (status, _) = app
+        .api_get(&format!("/api/v1/client/versions/{v1}/manifest"), &token)
+        .await;
+    assert_eq!(status, Status::Ok, "still downloadable");
+
+    // A build for an older request is thrown away; the newest one is kept.
+    let generation = version.index_generation;
+    ferric::library::request_reindex(&app.pool, &v1)
+        .await
+        .unwrap();
+    let dir = app.library_path().join("Game/v1");
+    let manifest = ferric::library::manifest::generate(&dir, app.config().manifest_layout).unwrap();
+    assert!(
+        !ferric::library::store_indexed_manifest(&app.pool, &v1, &manifest, generation)
+            .await
+            .unwrap()
+    );
+    ferric::library::store_manifest_failure(&app.pool, &v1, "stale build", generation)
+        .await
+        .unwrap();
+    let version = ferric::library::get_version(&app.pool, &v1).await.unwrap();
+    assert!(
+        version.is_ready() && version.reindexing,
+        "stale results change nothing"
+    );
+    assert!(ferric::library::store_indexed_manifest(
+        &app.pool,
+        &v1,
+        &manifest,
+        version.index_generation
+    )
+    .await
+    .unwrap());
+    assert!(
+        !ferric::library::get_version(&app.pool, &v1)
+            .await
+            .unwrap()
+            .reindexing
+    );
+}

@@ -9,7 +9,14 @@ JSON (except chunk downloads), and report errors as:
 ```
 
 `error` is one of `bad_request`, `unauthorized`, `forbidden`, `not_found`,
-`conflict`, `too_many_requests`, `storage_unavailable`, `internal_error`.
+`conflict`, `too_many_requests`, `insufficient_storage`,
+`storage_unavailable`, `internal_error`.
+
+`507 insufficient_storage` means the server is low on disk space, or (for
+cloud saves) the player is over their save quota. It won't fix itself on a
+quick retry: show `message` to the user, which says which one it is, and
+retry on the next sync. Cloud save uploads, `POST /uploads` and blob
+uploads can return it.
 
 `503 storage_unavailable` means the server's storage (for example an S3
 bucket) can't be reached right now. It's temporary: retry with a backoff
@@ -266,7 +273,12 @@ client can:
 * resume an interrupted install by skipping chunks and files already on disk, and
 * "verify / repair" an install by re-hashing local files against the manifest.
 
-A `409 conflict` (from a chunk or a pack) means the files on the server
+A `409 conflict` from the manifest, a chunk or a pack whose `message`
+mentions damage means the server's integrity check found this version's
+files damaged. It is hidden from game listings until an admin fixes it.
+Show the message and offer another version, or try again later.
+
+Otherwise, a `409 conflict` (from a chunk or a pack) means the files on the server
 changed since the manifest was built. Wait for the admin to re-index the version, then fetch the manifest
 again. The server only detects size changes cheaply. If a file was edited in
 place and kept its size, the client sees a hash mismatch instead. Treat a
@@ -615,6 +627,10 @@ Leave `parent` out if this device never synced. Responses:
   player.
 * `400`: the hash didn't match (upload again), the body isn't a zip, or it's
   over `max_snapshot_bytes`.
+* `507 insufficient_storage`: over the player's cloud save quota, or the
+  server's disk is nearly full. Keep the local saves, tell the player
+  (`message`), and retry on the next sync. Players see their usage on their
+  account page and can delete a game's cloud saves on its web page.
 
 If the server is unreachable, remember that an upload is pending and do it
 before the next launch.
@@ -637,3 +653,7 @@ modification time and this device's name, against the cloud version's
 * `DELETE /games/{game_id}/saves` deletes all of the user's snapshots for a
   game. The web game page offers the same.
 * Don't sync while the game is running.
+* A snapshot the server's integrity check found damaged is skipped: it
+  disappears from the history, and the cloud version becomes the newest
+  good snapshot. If `synced_id` no longer appears, treat it like a
+  conflict.

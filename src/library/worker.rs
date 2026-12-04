@@ -85,14 +85,16 @@ async fn build(
         Err(crate::error::Error::NotFound) => return Ok(()), // deleted meanwhile
         Err(error) => return Err(error),
     };
-    if version.manifest_status != "pending" {
+    if version.manifest_status != "pending" && !version.reindexing {
         return Ok(());
     }
+    let generation = version.index_generation;
     let game = super::get_game(pool, &version.game_id).await?;
     let dir = match super::version_dir(config, &game, &version.name) {
         Ok(dir) => dir,
         Err(error) => {
-            return super::store_manifest_failure(pool, version_id, &error.to_string()).await
+            return super::store_manifest_failure(pool, version_id, &error.to_string(), generation)
+                .await
         }
     };
 
@@ -111,7 +113,10 @@ async fn build(
                 elapsed = ?started.elapsed(),
                 "manifest ready"
             );
-            super::store_manifest(pool, version_id, &manifest).await?;
+            if !super::store_indexed_manifest(pool, version_id, &manifest, generation).await? {
+                tracing::info!(game = %game.title, version = %version.name, "re-indexed again meanwhile; the newer build wins");
+                return Ok(());
+            }
             // Libraries with storage keep their files there.
             if stores.library_storage(&game.library_id).is_some() {
                 content::ingest(pool, config, stores, version_id).await?;
@@ -120,10 +125,11 @@ async fn build(
         }
         Ok(Err(error)) => {
             tracing::warn!(game = %game.title, version = %version.name, %error, "manifest failed");
-            super::store_manifest_failure(pool, version_id, &error.to_string()).await
+            super::store_manifest_failure(pool, version_id, &error.to_string(), generation).await
         }
         Err(join_error) => {
-            super::store_manifest_failure(pool, version_id, "manifest task crashed").await?;
+            super::store_manifest_failure(pool, version_id, "manifest task crashed", generation)
+                .await?;
             Err(crate::error::Error::Internal(join_error.to_string()))
         }
     }

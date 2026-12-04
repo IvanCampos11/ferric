@@ -68,7 +68,7 @@ pub fn snapshot_key(id: &str) -> String {
 pub async fn list(pool: &SqlitePool, user_id: &str, game_id: &str) -> Result<Vec<Snapshot>> {
     Ok(sqlx::query_as(&format!(
         "SELECT {SNAPSHOT_COLUMNS} FROM save_snapshots
-         WHERE user_id = ? AND game_id = ? ORDER BY seq DESC"
+         WHERE user_id = ? AND game_id = ? AND damaged = 0 ORDER BY seq DESC"
     ))
     .bind(user_id)
     .bind(game_id)
@@ -80,7 +80,7 @@ pub async fn list(pool: &SqlitePool, user_id: &str, game_id: &str) -> Result<Vec
 /// far as the caller is concerned.
 pub async fn get(pool: &SqlitePool, user_id: &str, id: &str) -> Result<Snapshot> {
     sqlx::query_as(&format!(
-        "SELECT {SNAPSHOT_COLUMNS} FROM save_snapshots WHERE id = ? AND user_id = ?"
+        "SELECT {SNAPSHOT_COLUMNS} FROM save_snapshots WHERE id = ? AND user_id = ? AND damaged = 0"
     ))
     .bind(id)
     .bind(user_id)
@@ -172,7 +172,7 @@ async fn store_inner(
 
     let head: Option<Snapshot> = sqlx::query_as(&format!(
         "SELECT {SNAPSHOT_COLUMNS} FROM save_snapshots
-         WHERE user_id = ? AND game_id = ? ORDER BY seq DESC LIMIT 1"
+         WHERE user_id = ? AND game_id = ? AND damaged = 0 ORDER BY seq DESC LIMIT 1"
     ))
     .bind(new.user_id)
     .bind(new.game_id)
@@ -182,10 +182,13 @@ async fn store_inner(
         return Ok(Stored::Unchanged(head));
     }
 
+    check_quota(pool, config, new.user_id, new.game_id, size).await?;
+
     // The object goes in first (durably), then the record. A crash in
     // between leaves an orphan object, which the sweep removes later.
     let id = new_id("save");
     let store = stores.saves();
+    store.ensure_room(size, config.server.min_free_mib)?;
     let key = snapshot_key(&id);
     store.put_file(&key, temp).await?;
 
@@ -197,7 +200,7 @@ async fn store_inner(
               sha256, created_at, storage)
          SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
          WHERE ? OR (SELECT id FROM save_snapshots WHERE user_id = ? AND game_id = ?
-                     ORDER BY seq DESC LIMIT 1) IS ?
+                     AND damaged = 0 ORDER BY seq DESC LIMIT 1) IS ?
          RETURNING {SNAPSHOT_COLUMNS}"
     ))
     .bind(&id)
@@ -239,6 +242,54 @@ async fn store_inner(
 
     prune(pool, config, stores, new.user_id, new.game_id).await?;
     Ok(Stored::Created(snapshot))
+}
+
+/// Cloud save data a player keeps, over all games.
+pub async fn usage(pool: &SqlitePool, user_id: &str) -> Result<u64> {
+    let bytes: i64 =
+        sqlx::query_scalar("SELECT COALESCE(SUM(size), 0) FROM save_snapshots WHERE user_id = ?")
+            .bind(user_id)
+            .fetch_one(pool)
+            .await?;
+    Ok(bytes.max(0) as u64)
+}
+
+/// Refuse a snapshot that would take the player over `saves.quota_mib`,
+/// counting the oldest snapshot it would push out of the history.
+async fn check_quota(
+    pool: &SqlitePool,
+    config: &Config,
+    user_id: &str,
+    game_id: &str,
+    size: u64,
+) -> Result<()> {
+    if config.saves.quota_mib == 0 {
+        return Ok(());
+    }
+    let quota = config.saves.quota_mib.saturating_mul(1024 * 1024);
+    let (count, oldest): (i64, Option<i64>) = sqlx::query_as(
+        "SELECT COUNT(*), (SELECT size FROM save_snapshots WHERE user_id = ?1 AND game_id = ?2
+                           ORDER BY seq LIMIT 1)
+         FROM save_snapshots WHERE user_id = ?1 AND game_id = ?2",
+    )
+    .bind(user_id)
+    .bind(game_id)
+    .fetch_one(pool)
+    .await?;
+    let freed = if count >= i64::from(config.saves.keep) {
+        oldest.unwrap_or(0).max(0) as u64
+    } else {
+        0
+    };
+    let after = usage(pool, user_id).await?.saturating_sub(freed) + size;
+    if after > quota {
+        return Err(Error::InsufficientStorage(format!(
+            "this would take you over your cloud save quota ({} MiB); \
+             delete cloud saves for games you no longer play on the game's page",
+            config.saves.quota_mib
+        )));
+    }
+    Ok(())
 }
 
 /// `(size, sha256 hex, looks like a zip)`.

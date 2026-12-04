@@ -15,6 +15,10 @@ public_url = "http://localhost:8080"
 # ip_header = "X-Real-IP"
 templates_dir = "templates"
 static_dir = "static"
+# Free space (MiB) to always leave on local disks: uploads, cloud saves and
+# backups that would dip below it are refused with "507 Insufficient Storage"
+# instead of filling the disk (and the database with it).
+min_free_mib = 1024
 
 [auth]
 session_ttl_days = 30
@@ -25,6 +29,9 @@ invite_ttl_days = 7
 interval_minutes = 15
 # Import folders that contain a ferric.version.toml / ferric.game.toml.
 auto_import = true
+# A new version folder is imported only once nothing in it has changed for
+# this many seconds, so a copy still in progress isn't imported half-done.
+settle_seconds = 120
 
 [metadata]
 # Fetch descriptions, cover art and save locations from PCGamingWiki and the
@@ -39,12 +46,24 @@ enabled = true
 max_snapshot_mib = 256
 # Snapshots kept per player and game; older ones are deleted.
 keep = 10
+# Cloud save space per player across all games, in MiB (0 = unlimited).
+# Players see their usage on their account page.
+quota_mib = 2048
 # Where snapshots go: "local" (the data folder) or a [[storage]] id.
 storage = "local"
 
 [artwork]
 # Where cover art and banners go: "local" or a [[storage]] id.
 storage = "local"
+
+[integrity]
+# Hours between integrity checks (0 = only when you press "Check now" under
+# Admin → Storage). Game folders and local stores are re-hashed; buckets are
+# checked for missing objects. Damaged versions and saves are hidden from
+# players until fixed, and shown to admins.
+interval_hours = 168
+# Read at most this fast while checking, so players don't notice.
+max_mib_per_second = 50
 
 [backup]
 # Hours between automatic database backups (0 = off).

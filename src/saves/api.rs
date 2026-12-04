@@ -93,6 +93,7 @@ pub async fn upload(
     let config = &state.config;
 
     tokio::fs::create_dir_all(config.temp_dir()).await?;
+    crate::util::ensure_free(&config.temp_dir(), 0, config.server.min_free_mib)?;
     let temp = super::temp_path(config);
     let limit = config.saves.max_snapshot_bytes();
     let written = body.open(limit.bytes()).into_file(&temp).await;

@@ -5,6 +5,7 @@
 //!   orphaned save snapshots and stale temporary files
 //! * daily removal of game data (chunks and packs) nothing uses any more
 //! * database backups every `backup.interval_hours`
+//! * integrity checks every `integrity.interval_hours`
 //! * a reachability check of every store at startup
 //!
 //! The manifest and metadata workers are queues, started by their modules.
@@ -33,6 +34,33 @@ pub fn start(state: &AppState) {
     if state.config.backup.interval_hours > 0 {
         start_backups(state.clone());
     }
+    if state.config.integrity.interval_hours > 0 {
+        start_integrity_checks(state.clone());
+    }
+}
+
+fn start_integrity_checks(state: AppState) {
+    let interval = time::Duration::hours(state.config.integrity.interval_hours as i64);
+    tokio::spawn(async move {
+        // Not right at startup: let scans and the manifest queue settle.
+        tokio::time::sleep(CLEANUP_DELAY * 10).await;
+        loop {
+            let due = match crate::integrity::last_finished(&state.pool).await {
+                Ok(Some(last)) => last + interval <= now(),
+                Ok(None) => true,
+                Err(error) => {
+                    tracing::warn!(%error, "couldn't check when integrity was last checked");
+                    false
+                }
+            };
+            if due {
+                if let Err(error) = crate::integrity::run(&state).await {
+                    tracing::error!(%error, "integrity check failed");
+                }
+            }
+            tokio::time::sleep(CLEANUP_INTERVAL).await;
+        }
+    });
 }
 
 fn check_stores(state: AppState) {

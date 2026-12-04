@@ -42,6 +42,11 @@ pub async fn run(pool: &SqlitePool, config: &Config, stores: &Stores) -> Result<
     tokio::fs::create_dir_all(config.temp_dir()).await?;
     let temp = config.temp_dir().join(format!("backup-{}.db", new_id("t")));
     let result = async {
+        let database = tokio::fs::metadata(config.database_path())
+            .await
+            .map(|metadata| metadata.len())
+            .unwrap_or(0);
+        crate::util::ensure_free(&config.temp_dir(), database, config.server.min_free_mib)?;
         crate::db::backup(pool, &temp).await?;
         let key = backup_key(now());
         stores.backups().put_file(&key, &temp).await?;

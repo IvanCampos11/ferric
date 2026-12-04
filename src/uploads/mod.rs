@@ -362,6 +362,16 @@ pub async fn create(
         )));
     }
     let store = state.stores.library(&library.id)?;
+    // Enough room for what isn't stored yet?
+    let blobs = manifest.blobs();
+    let hashes: Vec<&str> = blobs.iter().map(|(hash, _)| *hash).collect();
+    let present = content::present(pool, store.id(), &hashes).await?;
+    let needed: u64 = blobs
+        .iter()
+        .filter(|(hash, _)| !present.contains(*hash))
+        .map(|(_, size)| size)
+        .sum();
+    store.ensure_room(needed, config.server.min_free_mib)?;
 
     let manifest_json =
         serde_json::to_string(&manifest).map_err(|error| Error::Internal(error.to_string()))?;
@@ -547,6 +557,7 @@ async fn put_blob_inner(
     drop(bytes);
 
     let store = state.stores.get(&upload.store)?;
+    store.ensure_room(size, state.config.server.min_free_mib)?;
     store.put_file(&blob_key(hash), temp).await?;
     content::record_blob(&state.pool, store.id(), hash, size).await?;
     sqlx::query("UPDATE uploads SET updated_at = ? WHERE id = ?")

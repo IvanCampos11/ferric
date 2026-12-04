@@ -162,6 +162,11 @@ pub async fn storage_page(
             latest_backup: latest_backup.map(|at| {
                 at.format(&time::format_description::well_known::Rfc3339).unwrap_or_default()
             }),
+            integrity_interval: state.config.integrity.interval_hours,
+            integrity_speed: state.config.integrity.max_mib_per_second,
+            integrity_running: crate::integrity::is_running(state),
+            integrity_report: crate::integrity::last_report(&state.pool).await?,
+            integrity_issues: crate::integrity::issues(&state.pool).await?,
             flash: flash_view(flash),
         },
     ))
@@ -578,4 +583,17 @@ pub async fn backup_now(state: &State<AppState>, _admin: AdminUser) -> FormResul
             Error::Conflict(format!("Backup failed: {error}")),
         ),
     }
+}
+
+// ------------------------------------------------------------- integrity
+
+#[post("/admin/integrity/check")]
+pub async fn integrity_check(state: &State<AppState>, _admin: AdminUser) -> FormResult {
+    if !crate::integrity::start(state) {
+        return flash_success("/admin/storage#integrity", "A check is already running.");
+    }
+    flash_success(
+        "/admin/storage#integrity",
+        "Integrity check started. It runs in the background; reload this page to see the results.",
+    )
 }

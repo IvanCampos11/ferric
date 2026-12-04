@@ -166,9 +166,19 @@ pub async fn account_page(
     flash: Option<FlashMessage<'_>>,
 ) -> Result<Template> {
     let clients = clients::list_for_user(&state.pool, &user.id).await?;
+    let save_usage = crate::saves::usage(&state.pool, &user.id).await?;
+    let quota_mib = state.config.saves.quota_mib;
     Ok(Template::render(
         "account",
-        context! { title: "Account", user: &user.0, clients, flash: flash_view(flash) },
+        context! {
+            title: "Account",
+            user: &user.0,
+            clients,
+            save_usage: i64::try_from(save_usage).unwrap_or(i64::MAX),
+            save_quota: i64::try_from(quota_mib.saturating_mul(1024 * 1024)).unwrap_or(i64::MAX),
+            saves_enabled: state.config.saves.enabled,
+            flash: flash_view(flash),
+        },
     ))
 }
 

@@ -39,6 +39,9 @@ with a pairing code and downloads games in verified, resumable chunks.
   B2, Cloudflare R2, Wasabi, MinIO, Garage, …), chosen per kind of data.
 - **Automatic backups.** The database is backed up every day to the store of
   your choice; `ferric backup <folder>` exports everything.
+- **Integrity checks.** Game files, cloud saves and artwork are re-hashed
+  weekly (throttled). Anything damaged is hidden from players and listed
+  for admins.
 - **One binary + SQLite.** No external database or services.
 
 ## Quick start
@@ -160,7 +163,15 @@ steam_app_id = 504230
 Folders without these files show up on the admin page for a manual import,
 where you choose the platform and launch command. The `ferric.version.toml`
 is not included in what clients download. If the files on disk change later,
-add a new version folder or press **Re-index**.
+add a new version folder or press **Re-index**. While a version is
+re-indexed, players keep downloading the files it had; the new index takes
+over once it's ready. Pressing **Re-index** again mid-way restarts it, and
+the newest one wins.
+
+A folder still being copied in isn't imported half-done: a scan waits until
+nothing in it has changed for `scan.settle_seconds` (2 minutes), and shows
+it as "still being copied" meanwhile. If a file changes while it's being
+indexed anyway, indexing fails with a clear message and is retried.
 
 ### Metadata
 
@@ -233,6 +244,12 @@ runs) to move them: every copy is checked against its SHA-256 before the
 original is deleted, and anything that doesn't check out is left in place
 and reported.
 
+**Disk space and quotas.** Uploads, cloud saves and backups that would
+leave a local disk with less than `server.min_free_mib` (1 GiB) free are
+refused with `507 Insufficient Storage`, rather than filling the disk the
+database lives on. Each player gets `saves.quota_mib` (2 GiB) of cloud
+saves, shown on their account page.
+
 **If a bucket is down**, only what lives there is affected: clients get
 `503 storage_unavailable` and retry later, and everything else keeps
 working. Add a lifecycle rule to the bucket that removes incomplete
@@ -243,6 +260,22 @@ bucket are already off the server; ones on a local disk need their own
 backup, or `ferric backup /path/to/folder`, which exports the database,
 every cloud save and all artwork (checking each file's hash on the way)
 into a folder laid out like a data directory.
+
+**Integrity checks.** Every week (`[integrity] interval_hours`), or with
+**Check now** under Admin → Storage, Ferric re-reads everything it keeps,
+at most 50 MiB/s:
+
+- game versions served from folders are hashed against their index;
+- game data, cloud saves and artwork in local stores are hashed (each is
+  stored with its SHA-256);
+- buckets are checked for missing objects from a listing. S3 providers
+  checksum their own data, and downloading it all would cost egress.
+
+A damaged version is hidden from players until it is re-indexed (if the
+files were changed on purpose), its files are restored, or the game is
+uploaded again. A damaged cloud save is skipped, so the cloud version falls
+back to the newest good snapshot. Everything found is listed under
+**Needs attention** on the overview and on the Storage page.
 
 **Restoring.** Stop Ferric. Either copy a backup over `data_dir/ferric.db`
 (delete `ferric.db-wal` and `ferric.db-shm` next to it), or use an export
@@ -282,7 +315,11 @@ override the file. Logging uses `RUST_LOG` (e.g. `RUST_LOG=debug`).
   256-bit random secrets, and only their SHA-256 is stored.
 - Session cookies are `HttpOnly`, `SameSite=Lax`, and `Secure` when
   `public_url` is HTTPS. Logout and password changes take effect immediately.
-- Login, registration and pairing are rate limited per IP.
+- Login, registration and pairing are rate limited per IP. Password
+  hashing runs a few at a time, so a flood of logins can't exhaust memory.
+- Cross-site form posts are refused (`Sec-Fetch-Site`, falling back to
+  `Origin` checked against `public_url`), on top of `SameSite=Lax` cookies.
+  The client API uses bearer tokens, so it isn't affected.
 - Strict security headers (CSP, `frame-ancestors 'none'`, `nosniff`) are set
   on every response. The UI uses no JavaScript.
 - Folder names and launch commands are validated so nothing escapes a library

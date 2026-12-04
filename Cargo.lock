@@ -717,6 +717,7 @@ dependencies = [
  "rocket",
  "rocket_dyn_templates",
  "rpassword",
+ "rustix",
  "serde",
  "serde_json",
  "sha2",

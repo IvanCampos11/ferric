@@ -108,3 +108,47 @@ async fn scan_imports_described_folders_only() {
         .collect();
     assert_eq!(current, vec!["1.2"]);
 }
+
+#[rocket::async_test]
+async fn folders_still_being_copied_wait_for_the_next_scan() {
+    let app = TestApp::with_config(|config| config.scan.settle_seconds = 3600).await;
+    app.user("admin", true).await;
+    app.login("admin").await;
+    app.write_file("Game/ferric.game.toml", b"title = \"Game\"\n");
+    app.write_file(
+        "Game/v1/ferric.version.toml",
+        b"platform = \"linux\"\nlaunch = \"game\"\n",
+    );
+    app.write_file("Game/v1/game", b"half of the bytes");
+
+    app.post_form("/admin/scan", &[]).await;
+    let game = ferric::library::list_games(&app.pool, true)
+        .await
+        .unwrap()
+        .remove(0)
+        .game;
+    assert!(ferric::library::list_versions(&app.pool, &game.id)
+        .await
+        .unwrap()
+        .is_empty());
+    let (_, page) = app.get_text("/admin/libraries").await;
+    assert!(page.contains("still being copied"), "{page}");
+
+    // An hour later nothing has changed: it's complete.
+    let old = std::time::SystemTime::now() - std::time::Duration::from_secs(7200);
+    for entry in walkdir::WalkDir::new(app.library_path().join("Game/v1")) {
+        let path = entry.unwrap().into_path();
+        std::fs::File::open(&path)
+            .unwrap()
+            .set_modified(old)
+            .unwrap();
+    }
+    app.post_form("/admin/scan", &[]).await;
+    assert_eq!(
+        ferric::library::list_versions(&app.pool, &game.id)
+            .await
+            .unwrap()
+            .len(),
+        1
+    );
+}

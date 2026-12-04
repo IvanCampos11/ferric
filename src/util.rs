@@ -88,6 +88,50 @@ pub fn is_safe_component(name: &str) -> bool {
     !name.is_empty() && name != "." && name != ".." && !name.contains(['/', '\\', '\0'])
 }
 
+/// Free space for unprivileged writes on the filesystem holding `path` (or
+/// its nearest existing parent). `None` where it can't be told.
+pub fn free_space(path: &std::path::Path) -> Option<u64> {
+    let mut probe = path;
+    loop {
+        if probe.exists() {
+            break;
+        }
+        probe = probe.parent()?;
+    }
+    #[cfg(unix)]
+    {
+        let stats = rustix::fs::statvfs(probe).ok()?;
+        Some(stats.f_bavail.saturating_mul(stats.f_frsize))
+    }
+    #[cfg(not(unix))]
+    {
+        None
+    }
+}
+
+/// Refuse to write `needed` bytes under `path` if that would leave less than
+/// `min_free_mib` MiB free.
+pub fn ensure_free(
+    path: &std::path::Path,
+    needed: u64,
+    min_free_mib: u64,
+) -> crate::error::Result<()> {
+    let Some(free) = free_space(path) else {
+        return Ok(());
+    };
+    let margin = min_free_mib.saturating_mul(1024 * 1024);
+    if free < needed.saturating_add(margin) {
+        return Err(crate::error::Error::InsufficientStorage(format!(
+            "the server is low on disk space ({} free, {} needed plus a {} safety margin); \
+             free some space or move data to another store",
+            format_bytes(i64::try_from(free).unwrap_or(i64::MAX)),
+            format_bytes(i64::try_from(needed).unwrap_or(i64::MAX)),
+            format_bytes(i64::try_from(margin).unwrap_or(i64::MAX)),
+        )));
+    }
+    Ok(())
+}
+
 /// Human-readable byte size for templates.
 pub fn format_bytes(bytes: i64) -> String {
     const UNITS: [&str; 5] = ["B", "KiB", "MiB", "GiB", "TiB"];
@@ -152,6 +196,18 @@ mod tests {
     #[test]
     fn now_has_no_fraction() {
         assert_eq!(now().nanosecond(), 0);
+    }
+
+    #[test]
+    fn free_space_checks() {
+        let dir = tempfile::tempdir().unwrap();
+        // Works for a folder that doesn't exist yet (its parent is used).
+        let missing = dir.path().join("not/yet/here");
+        if let Some(free) = free_space(&missing) {
+            assert!(free > 0);
+            assert!(ensure_free(&missing, 0, 0).is_ok());
+            assert!(ensure_free(&missing, free.saturating_add(1), 0).is_err());
+        }
     }
 
     #[test]

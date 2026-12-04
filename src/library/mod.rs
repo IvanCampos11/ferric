@@ -216,11 +216,22 @@ pub struct Version {
     pub content_store: Option<String>,
     /// Why copying the files into the library's store last failed.
     pub content_error: Option<String>,
+    /// Bumped by every re-index request (see [`request_reindex`]).
+    pub index_generation: i64,
+    /// Being re-indexed while staying downloadable.
+    pub reindexing: bool,
+    /// The integrity check found its files damaged; hidden from players.
+    pub damaged: bool,
 }
 
 impl Version {
     pub fn is_ready(&self) -> bool {
         self.manifest_status == "ready"
+    }
+
+    /// Ready and not found damaged: what players can download.
+    pub fn is_available(&self) -> bool {
+        self.is_ready() && !self.damaged
     }
 }
 
@@ -254,7 +265,8 @@ const GAME_COLUMNS: &str =
      created_at, updated_at, archived_at";
 const VERSION_COLUMNS: &str = "id, game_id, name, platform, channel, is_current, \
      promote_when_ready, launch_command, setup_command, manifest_status, manifest_error, \
-     total_size, created_at, content_store, content_error";
+     total_size, created_at, content_store, content_error, index_generation, reindexing, \
+     damaged";
 
 fn prefixed(columns: &str, alias: &str) -> String {
     columns
@@ -292,7 +304,7 @@ pub async fn list_games(pool: &SqlitePool, include_archived: bool) -> Result<Vec
     Ok(sqlx::query_as(&format!(
         "SELECT {},
             (SELECT GROUP_CONCAT(DISTINCT v.platform) FROM game_versions v
-             WHERE v.game_id = g.id AND v.manifest_status = 'ready') AS platforms
+             WHERE v.game_id = g.id AND v.manifest_status = 'ready' AND v.damaged = 0) AS platforms
          FROM games g
          WHERE ? OR g.archived_at IS NULL
          ORDER BY g.title COLLATE NOCASE",
@@ -908,50 +920,84 @@ async fn ensure_current(
     Ok(())
 }
 
-pub async fn mark_manifest_pending(pool: &SqlitePool, id: &str) -> Result<()> {
-    sqlx::query(
-        "UPDATE game_versions SET manifest_status = 'pending', manifest_error = NULL WHERE id = ?",
+/// Ask for a version to be indexed again. A ready version stays ready (and
+/// downloadable) until the new manifest replaces the old one. Each request
+/// bumps the generation, so a build that was already running when this was
+/// called is thrown away instead of overwriting this one.
+pub async fn request_reindex(pool: &SqlitePool, id: &str) -> Result<()> {
+    let done = sqlx::query(
+        "UPDATE game_versions SET
+             index_generation = index_generation + 1,
+             reindexing = (manifest_status = 'ready'),
+             manifest_status = CASE WHEN manifest_status = 'ready' THEN 'ready' ELSE 'pending' END,
+             manifest_error = NULL
+         WHERE id = ?",
     )
     .bind(id)
     .execute(pool)
     .await?;
+    if done.rows_affected() == 0 {
+        return Err(Error::NotFound);
+    }
     Ok(())
 }
 
-/// Save a manifest built from the version's folder and, in the same
-/// transaction, promote the version if it asked to be (or if its
-/// platform/channel has no current version). The folder is the source of
-/// the files until they're copied into a store again.
-pub async fn store_manifest(
+/// Save a manifest built from the version's folder for index `generation`
+/// and, in the same transaction, promote the version if it asked to be (or
+/// if its platform/channel has no current version). Returns false (and
+/// stores nothing) if a newer re-index was requested meanwhile. The folder
+/// is the source of the files until they're copied into a store again.
+pub async fn store_indexed_manifest(
     pool: &SqlitePool,
     id: &str,
     manifest: &manifest::Manifest,
-) -> Result<()> {
-    store_manifest_with_content(pool, id, manifest, None).await
+    generation: i64,
+) -> Result<bool> {
+    store_manifest_inner(pool, id, manifest, None, Some(generation)).await
 }
 
-/// Like [`store_manifest`], for a version whose files are all in
-/// `content_store` already (an upload): it's ready to download at once.
+/// For a version whose files are all in `content_store` already (an
+/// upload): it's ready to download at once.
 pub async fn store_manifest_with_content(
     pool: &SqlitePool,
     id: &str,
     manifest: &manifest::Manifest,
     content_store: Option<&str>,
 ) -> Result<()> {
+    store_manifest_inner(pool, id, manifest, content_store, None)
+        .await
+        .map(|_| ())
+}
+
+async fn store_manifest_inner(
+    pool: &SqlitePool,
+    id: &str,
+    manifest: &manifest::Manifest,
+    content_store: Option<&str>,
+    generation: Option<i64>,
+) -> Result<bool> {
     let json = serde_json::to_string(manifest)
         .map_err(|error| Error::Internal(format!("manifest serialization failed: {error}")))?;
     let version = get_version(pool, id).await?;
 
     let mut tx = pool.begin().await?;
-    sqlx::query(
+    let stored = sqlx::query(
         "UPDATE game_versions SET manifest_status = 'ready', manifest_error = NULL,
-             total_size = ?, content_store = ?, content_error = NULL WHERE id = ?",
+             total_size = ?, content_store = ?, content_error = NULL, reindexing = 0,
+             damaged = 0
+         WHERE id = ? AND (? IS NULL OR index_generation = ?)",
     )
     .bind(i64::try_from(manifest.total_size).unwrap_or(i64::MAX))
     .bind(content_store)
     .bind(id)
+    .bind(generation)
+    .bind(generation)
     .execute(&mut *tx)
     .await?;
+    if stored.rows_affected() == 0 {
+        tx.rollback().await?;
+        return Ok(false);
+    }
     sqlx::query(
         "INSERT OR REPLACE INTO version_manifests (version_id, build, json) VALUES (?, ?, ?)",
     )
@@ -979,7 +1025,7 @@ pub async fn store_manifest_with_content(
         .await?;
     }
     tx.commit().await?;
-    Ok(())
+    Ok(true)
 }
 
 async fn insert_version_blobs(
@@ -1061,16 +1107,28 @@ pub async fn load_manifest_with_build(
     Ok((build, manifest))
 }
 
-pub async fn store_manifest_failure(pool: &SqlitePool, id: &str, message: &str) -> Result<()> {
+/// Record that indexing `generation` failed (ignored if a newer re-index
+/// was requested meanwhile).
+pub async fn store_manifest_failure(
+    pool: &SqlitePool,
+    id: &str,
+    message: &str,
+    generation: i64,
+) -> Result<()> {
     let mut tx = pool.begin().await?;
-    sqlx::query(
+    let done = sqlx::query(
         "UPDATE game_versions SET manifest_status = 'failed', manifest_error = ?,
-             total_size = NULL WHERE id = ?",
+             total_size = NULL, reindexing = 0 WHERE id = ? AND index_generation = ?",
     )
     .bind(message)
     .bind(id)
+    .bind(generation)
     .execute(&mut *tx)
     .await?;
+    if done.rows_affected() == 0 {
+        tx.rollback().await?;
+        return Ok(());
+    }
     sqlx::query("DELETE FROM version_manifests WHERE version_id = ?")
         .bind(id)
         .execute(&mut *tx)
@@ -1080,11 +1138,11 @@ pub async fn store_manifest_failure(pool: &SqlitePool, id: &str, message: &str) 
 }
 
 pub async fn pending_version_ids(pool: &SqlitePool) -> Result<Vec<String>> {
-    Ok(
-        sqlx::query_scalar("SELECT id FROM game_versions WHERE manifest_status = 'pending'")
-            .fetch_all(pool)
-            .await?,
+    Ok(sqlx::query_scalar(
+        "SELECT id FROM game_versions WHERE manifest_status = 'pending' OR reindexing = 1",
     )
+    .fetch_all(pool)
+    .await?)
 }
 
 /// Recently used parsed manifests. A version with tens of thousands of files

@@ -9,7 +9,7 @@ use rocket::http::Status;
 use super::uploads::{download, layout, GAME};
 use super::{location, TestApp};
 
-fn disk(id: &str, path: &std::path::Path) -> StorageConfig {
+pub(super) fn disk(id: &str, path: &std::path::Path) -> StorageConfig {
     StorageConfig {
         id: id.into(),
         kind: StorageKind::Local,
@@ -46,7 +46,7 @@ fn walk(dir: &std::path::Path) -> usize {
         .sum()
 }
 
-fn write_version(app: &TestApp, name: &str, files: &[(&str, &[u8])]) {
+pub(super) fn write_version(app: &TestApp, name: &str, files: &[(&str, &[u8])]) {
     app.write_file("Game/ferric.game.toml", b"title = \"Game\"\n");
     app.write_file(
         &format!("Game/{name}/ferric.version.toml"),
@@ -57,7 +57,7 @@ fn write_version(app: &TestApp, name: &str, files: &[(&str, &[u8])]) {
     }
 }
 
-async fn version_named(app: &TestApp, name: &str) -> ferric::library::Version {
+pub(super) async fn version_named(app: &TestApp, name: &str) -> ferric::library::Version {
     for _ in 0..400 {
         let versions =
             sqlx::query_scalar::<_, String>("SELECT id FROM game_versions WHERE name = ?")

@@ -235,6 +235,11 @@ pub async fn put_blob(
         .ok_or_else(|| Error::bad_request("this upload doesn't include that blob"))?;
 
     tokio::fs::create_dir_all(state.config.temp_dir()).await?;
+    crate::util::ensure_free(
+        &state.config.temp_dir(),
+        size,
+        state.config.server.min_free_mib,
+    )?;
     let temp = state
         .config
         .temp_dir()

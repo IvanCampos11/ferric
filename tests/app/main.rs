@@ -4,8 +4,11 @@
 mod artwork;
 mod auth;
 mod content;
+mod csrf;
 mod delete;
+mod integrity;
 mod library;
+mod limits;
 mod packs;
 mod pairing;
 mod playtime;
@@ -73,6 +76,7 @@ impl TestApp {
             scan: ScanConfig {
                 interval_minutes: 0,
                 auto_import: false,
+                settle_seconds: 0,
             },
             metadata: MetadataConfig { enabled: false },
             manifest_layout: Layout {
@@ -229,13 +233,14 @@ impl TestApp {
         self.library.path()
     }
 
-    /// Wait for the background worker to finish indexing a version.
+    /// Wait for the background worker to finish indexing (or re-indexing)
+    /// a version.
     pub async fn wait_for_manifest(&self, version_id: &str) -> String {
         for _ in 0..200 {
             let version = ferric::library::get_version(&self.pool, version_id)
                 .await
                 .unwrap();
-            if version.manifest_status != "pending" {
+            if version.manifest_status != "pending" && !version.reindexing {
                 return version.manifest_status;
             }
             tokio::time::sleep(Duration::from_millis(25)).await;

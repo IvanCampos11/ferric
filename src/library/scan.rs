@@ -133,6 +133,9 @@ pub struct ScanReport {
     pub imported_versions: Vec<String>,
     /// Folders without a description file, waiting for a manual import.
     pub needs_attention: usize,
+    /// Version folders still changing (being copied in); imported later.
+    #[serde(default)]
+    pub still_copying: Vec<String>,
     pub errors: Vec<String>,
 }
 
@@ -143,6 +146,12 @@ impl ScanReport {
             self.imported_games.len(),
             self.imported_versions.len()
         )];
+        if !self.still_copying.is_empty() {
+            parts.push(format!(
+                "{} folder(s) are still being copied and will be imported once they stop changing.",
+                self.still_copying.len()
+            ));
+        }
         if self.needs_attention > 0 {
             parts.push(format!(
                 "{} folder(s) need a manual import.",
@@ -160,6 +169,27 @@ impl ScanReport {
             self.errors.push(message);
         }
     }
+}
+
+/// How long nothing inside `dir` has changed (by modification time), or
+/// `None` if that can't be told.
+async fn quiet_for(dir: &Path) -> Option<std::time::Duration> {
+    let dir = dir.to_path_buf();
+    tokio::task::spawn_blocking(move || {
+        let newest = walkdir::WalkDir::new(&dir)
+            .follow_links(false)
+            .into_iter()
+            .filter_map(|entry| entry.ok()?.metadata().ok()?.modified().ok())
+            .max()?;
+        Some(
+            std::time::SystemTime::now()
+                .duration_since(newest)
+                .unwrap_or_default(),
+        )
+    })
+    .await
+    .ok()
+    .flatten()
 }
 
 /// Whether any version folder under `dir` has a valid `ferric.version.toml`.
@@ -190,6 +220,7 @@ pub async fn run(state: &AppState) -> Result<ScanReport> {
         imported_games: Vec::new(),
         imported_versions: Vec::new(),
         needs_attention: 0,
+        still_copying: Vec::new(),
         errors: Vec::new(),
     };
 
@@ -281,6 +312,15 @@ pub async fn run(state: &AppState) -> Result<ScanReport> {
                     continue;
                 }
             };
+            // Still being copied in? Wait for it to settle.
+            if let Some(age) = quiet_for(&dir).await {
+                if age < std::time::Duration::from_secs(config.scan.settle_seconds) {
+                    report
+                        .still_copying
+                        .push(format!("{} / {name}", game.title));
+                    continue;
+                }
+            }
             let input = NewVersion {
                 name: &name,
                 platform: version_spec.platform,

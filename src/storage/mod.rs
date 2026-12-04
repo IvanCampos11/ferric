@@ -88,6 +88,15 @@ impl Store {
         matches!(self.backend, Backend::Local(_))
     }
 
+    /// Refuse to write `needed` bytes into a local store if that would leave
+    /// the disk nearly full. Buckets aren't checked.
+    pub fn ensure_room(&self, needed: u64, min_free_mib: u64) -> Result<()> {
+        match &self.backend {
+            Backend::Local(store) => crate::util::ensure_free(store.root(), needed, min_free_mib),
+            _ => Ok(()),
+        }
+    }
+
     /// Why the store can't be used at all, if that's the case.
     pub fn problem(&self) -> Option<&str> {
         match &self.backend {

@@ -110,11 +110,14 @@ pub async fn rescan_version(state: &State<AppState>, _admin: AdminUser, id: &str
             ),
         );
     }
-    library::mark_manifest_pending(&state.pool, id).await?;
+    library::request_reindex(&state.pool, id).await?;
     state.manifests.enqueue(id);
     flash_success(
         game_url(&version.game_id, "versions"),
-        format!("Re-indexing \"{}\"…", version.name),
+        format!(
+            "Re-indexing \"{}\"… players can keep downloading it meanwhile.",
+            version.name
+        ),
     )
 }
 

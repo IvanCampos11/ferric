@@ -64,6 +64,11 @@
     </dl>
   </div>
   {% endif %}
+  {% if last_scan.still_copying | length > 0 %}
+  <ul class="list">
+    {% for name in last_scan.still_copying %}<li><span class="dot warning"></span><div class="grow"><span class="title">{{ name }}</span> <span class="detail">is still being copied; it will be imported once it stops changing.</span></div></li>{% endfor %}
+  </ul>
+  {% endif %}
   {% if last_scan.errors | length > 0 %}
   <ul class="list">
     {% for error in last_scan.errors %}<li><span class="dot error"></span><div class="grow detail">{{ error }}</div></li>{% endfor %}

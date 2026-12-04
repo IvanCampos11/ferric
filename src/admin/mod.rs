@@ -59,6 +59,7 @@ pub fn routes() -> Vec<Route> {
         storage::test_s3,
         storage::delete_s3,
         storage::backup_now,
+        storage::integrity_check,
     ]
 }
 

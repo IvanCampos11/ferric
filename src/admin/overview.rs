@@ -138,7 +138,8 @@ pub async fn overview(
     }
     let no_versions: Vec<(String, String)> = sqlx::query_as(
         "SELECT g.id, g.title FROM games g WHERE g.archived_at IS NULL AND NOT EXISTS (
-             SELECT 1 FROM game_versions v WHERE v.game_id = g.id AND v.manifest_status = 'ready')
+             SELECT 1 FROM game_versions v WHERE v.game_id = g.id AND v.manifest_status = 'ready'
+                 AND v.damaged = 0)
          ORDER BY g.title",
     )
     .fetch_all(pool)
@@ -162,6 +163,29 @@ pub async fn overview(
             title: format!("{title}: metadata lookup failed"),
             detail: error,
             href: game_url(&game_id, "details"),
+        });
+    }
+    let integrity: Vec<(String, String, String, Option<String>)> = sqlx::query_as(
+        "SELECT i.kind, i.title, i.detail, v.game_id FROM integrity_issues i
+         LEFT JOIN game_versions v ON i.kind = 'version' AND v.id = i.target
+         ORDER BY i.kind, i.title",
+    )
+    .fetch_all(pool)
+    .await?;
+    for (kind, title, detail, game_id) in integrity {
+        let level = if kind == "artwork" {
+            "warning"
+        } else {
+            "error"
+        };
+        attention.push(Attention {
+            level,
+            title: format!("{title}: integrity problem"),
+            detail: Some(detail),
+            href: match game_id {
+                Some(game_id) => game_url(&game_id, "versions"),
+                None => "/admin/storage#integrity".into(),
+            },
         });
     }
     let last_scan = state

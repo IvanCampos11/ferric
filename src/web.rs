@@ -95,13 +95,19 @@ pub fn customize_templates(engines: &mut Engines) {
     );
 }
 
+/// Where [`CrossSiteGuard`] sends forged form submissions.
+#[get("/cross-site-refused")]
+fn cross_site_refused() -> Error {
+    Error::Forbidden
+}
+
 #[get("/health")]
 fn health() -> &'static str {
     "ok"
 }
 
 pub fn routes() -> Vec<Route> {
-    routes![health]
+    routes![health, cross_site_refused]
 }
 
 // -------------------------------------------------------------- catchers
@@ -175,5 +181,91 @@ impl Fairing for SecurityHeaders {
         response.set_raw_header("X-Content-Type-Options", "nosniff");
         response.set_raw_header("X-Frame-Options", "DENY");
         response.set_raw_header("Referrer-Policy", "same-origin");
+    }
+}
+
+// ------------------------------------------------------------ CSRF guard
+
+/// Refuses browser form submissions that come from another site.
+///
+/// Session cookies are `SameSite=Lax`, which stops other *sites*, but not
+/// other apps on the same domain (`*.home.example.com` in a homelab): any of
+/// them could otherwise submit Ferric's admin forms for a signed-in admin.
+/// Browsers say where a request comes from (`Sec-Fetch-Site`, `Origin`);
+/// anything that isn't Ferric itself is turned into a 403 before a handler
+/// runs. Requests without those headers (curl, scripts, old browsers) can't
+/// carry a victim's cookies anyway and pass. The client API under `/api/`
+/// uses bearer tokens, not cookies, so it isn't affected.
+pub struct CrossSiteGuard {
+    /// `host[:port]` of `server.public_url`.
+    public_host: String,
+}
+
+impl CrossSiteGuard {
+    pub fn new(config: &Config) -> Self {
+        Self {
+            public_host: host_of(&config.server.public_url).to_ascii_lowercase(),
+        }
+    }
+
+    fn allowed(&self, request: &Request<'_>) -> bool {
+        let headers = request.headers();
+        if let Some(site) = headers.get_one("Sec-Fetch-Site") {
+            // "none": typed in or opened from a bookmark.
+            return matches!(site, "same-origin" | "none");
+        }
+        match headers.get_one("Origin") {
+            None => true,
+            Some(origin) => {
+                let origin = host_of(origin).to_ascii_lowercase();
+                let own_host = headers
+                    .get_one("Host")
+                    .map(str::to_ascii_lowercase)
+                    .unwrap_or_default();
+                !origin.is_empty() && (origin == self.public_host || origin == own_host)
+            }
+        }
+    }
+}
+
+/// `https://games.example.com:8443/x` → `games.example.com:8443`.
+fn host_of(url: &str) -> &str {
+    let rest = url.split_once("://").map_or(url, |(_, rest)| rest);
+    rest.split(['/', '?', '#']).next().unwrap_or_default()
+}
+
+#[rocket::async_trait]
+impl Fairing for CrossSiteGuard {
+    fn info(&self) -> Info {
+        Info {
+            name: "Cross-site form guard",
+            kind: Kind::Request,
+        }
+    }
+
+    async fn on_request(&self, request: &mut Request<'_>, _: &mut rocket::Data<'_>) {
+        use rocket::http::Method;
+        let changes_state = !matches!(
+            request.method(),
+            Method::Get | Method::Head | Method::Options
+        );
+        if !changes_state || request.uri().path().starts_with("/api/") || self.allowed(request) {
+            return;
+        }
+        tracing::warn!(path = %request.uri().path(), "refused a cross-site form submission");
+        request.set_method(Method::Get);
+        request.set_uri(rocket::uri!(cross_site_refused));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::host_of;
+
+    #[test]
+    fn hosts_from_urls() {
+        assert_eq!(host_of("https://games.example.com"), "games.example.com");
+        assert_eq!(host_of("http://10.0.0.5:8080/admin?x=1"), "10.0.0.5:8080");
+        assert_eq!(host_of("null"), "null");
     }
 }

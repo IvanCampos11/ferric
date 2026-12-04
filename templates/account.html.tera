@@ -3,6 +3,15 @@
 <h1>Account</h1>
 <p>Signed in as <strong>{{ user.username }}</strong>{% if user.is_admin %} (admin){% endif %}.</p>
 
+{% if saves_enabled %}
+<section class="card">
+  <h2>Cloud saves</h2>
+  <p>{{ save_usage | bytes }} used{% if save_quota > 0 %} of {{ save_quota | bytes }}{% endif %}.
+    {% if save_quota > 0 %}<progress value="{{ save_usage }}" max="{{ save_quota }}"></progress>{% endif %}</p>
+  <p class="muted small">Delete cloud saves for games you no longer play from each game's page.</p>
+</section>
+{% endif %}
+
 <section class="card">
   <h2>Paired devices</h2>
   {% if clients | length == 0 %}

@@ -27,4 +27,6 @@ pub struct AppState {
     pub last_scan: Arc<RwLock<Option<ScanReport>>>,
     /// Scans never overlap (timer vs. "Scan now").
     pub scan_lock: Arc<tokio::sync::Mutex<()>>,
+    /// Integrity checks never overlap either.
+    pub integrity_lock: Arc<tokio::sync::Mutex<()>>,
 }

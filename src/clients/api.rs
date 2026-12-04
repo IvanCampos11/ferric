@@ -254,7 +254,7 @@ async fn game_dto(
     let versions = library::list_versions(&state.pool, &game.id)
         .await?
         .into_iter()
-        .filter(Version::is_ready)
+        .filter(Version::is_available)
         .map(VersionDto::from)
         .collect();
     Ok(GameDto {
@@ -317,6 +317,13 @@ async fn downloadable(
     let version = library::get_version(&state.pool, version_id).await?;
     if !version.is_ready() {
         return Err(Error::NotFound);
+    }
+    if version.damaged {
+        return Err(Error::Conflict(
+            "this version's files are damaged on the server; an admin has been told. \
+             Try again later or install another version"
+                .into(),
+        ));
     }
     let game = visible_game(state, &version.game_id).await?;
     let manifest = library::load_manifest(&state.pool, &state.manifest_cache, version_id).await?;

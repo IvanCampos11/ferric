@@ -87,4 +87,27 @@
     </dl>
   </div>
 </section>
+<section class="panel" id="integrity">
+  <div class="panel-head">
+    <div><h2>Integrity</h2>
+      <p class="muted small">{% if integrity_interval > 0 %}Checked every {{ integrity_interval }} hours{% else %}Scheduled checks are off ([integrity] interval_hours = 0){% endif %}, reading at most {{ integrity_speed }} MiB/s. Game folders and local stores are re-hashed; buckets are checked for missing objects.</p></div>
+    <form method="post" action="/admin/integrity/check" class="inline"><button type="submit" class="secondary"{% if integrity_running %} disabled{% endif %}>{% if integrity_running %}Checking…{% else %}Check now{% endif %}</button></form>
+  </div>
+  <div class="panel-body">
+    <dl class="kv">
+      <dt>Last check</dt><dd>{% if integrity_report %}{{ integrity_report.finished_at | datetime }} UTC · {{ integrity_report.versions }} folder version{% if integrity_report.versions != 1 %}s{% endif %}, {{ integrity_report.blobs }} game object{% if integrity_report.blobs != 1 %}s{% endif %}, {{ integrity_report.snapshots }} cloud save{% if integrity_report.snapshots != 1 %}s{% endif %}, {{ integrity_report.artwork }} image{% if integrity_report.artwork != 1 %}s{% endif %} ({{ integrity_report.bytes_read | bytes }} read){% else %}<span class="badge warn">never</span>{% endif %}</dd>
+      <dt>Result</dt><dd>{% if not integrity_report %}<span class="faint">—</span>{% elif integrity_issues | length == 0 %}<span class="badge ok">everything intact</span>{% else %}<span class="badge bad">{{ integrity_issues | length }} problem{% if integrity_issues | length != 1 %}s{% endif %}</span>{% endif %}</dd>
+    </dl>
+  </div>
+  {% if integrity_issues | length > 0 %}
+  <div class="table-wrap"><table>
+    <thead><tr><th>What</th><th>Problem</th><th>Found</th></tr></thead>
+    <tbody>
+    {% for issue in integrity_issues %}
+      <tr><td><strong>{{ issue.title }}</strong></td><td>{{ issue.detail }}</td><td class="muted small">{{ issue.found_at | datetime }}</td></tr>
+    {% endfor %}
+    </tbody>
+  </table></div>
+  {% endif %}
+</section>
 {% endblock admin %}

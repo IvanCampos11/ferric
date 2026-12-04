@@ -44,7 +44,7 @@
         <td><span class="tag">{{ version.platform }}</span></td>
         <td>{{ version.channel }}</td>
         <td>
-          {% if version.manifest_status == "ready" %}<span class="badge ok">ready</span>
+          {% if version.manifest_status == "ready" %}<span class="badge ok">ready</span>{% if version.damaged %} <span class="badge bad" title="The integrity check found damaged or missing files; hidden from players until re-indexed or re-uploaded (see Storage → Integrity)">damaged</span>{% endif %}{% if version.reindexing %} <span class="badge info" title="Players keep downloading the current files until the new index is ready">re-indexing</span>{% endif %}
           {% elif version.manifest_status == "pending" %}<span class="badge info">indexing</span>
           {% else %}<span class="badge bad">failed</span><div class="muted small">{{ version.manifest_error }}</div>{% endif %}
         </td>

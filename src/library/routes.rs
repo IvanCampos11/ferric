@@ -63,7 +63,7 @@ pub async fn game_page(
     let versions: Vec<_> = super::list_versions(&state.pool, &game.id)
         .await?
         .into_iter()
-        .filter(|version| version.is_ready())
+        .filter(|version| version.is_available())
         .collect();
     let playtime = super::playtime_by_game(&state.pool, &user.id)
         .await?
