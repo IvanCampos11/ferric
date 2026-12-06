@@ -1,0 +1,102 @@
+name: Auto Tag Release
+
+# Merging a labelled PR into dev cuts a pre-release (vX.Y.Z-rc.N).
+# Merging dev into main promotes the pending version to a stable vX.Y.Z.
+# A hotfix PR straight into main with a semver label bumps the stable version.
+#
+# Runs on push rather than pull_request_target: GitHub blocks
+# pull_request_target on public repos by default, and a push to dev/main only
+# ever runs trusted, already-merged code. The PR (and its labels) is looked up
+# from the pushed commit.
+on:
+  push:
+    branches: [dev, main]
+
+concurrency:
+  group: auto-tag-${{ github.ref_name }}
+  cancel-in-progress: false
+
+permissions:
+  contents: write      # push the tag
+  pull-requests: read  # read the merged PR's labels
+  actions: write       # start the release workflow
+
+jobs:
+  tag:
+    name: Create release tag
+    runs-on: ubuntu-latest
+    steps:
+      - name: Find the merged PR
+        id: pr
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SHA: ${{ github.sha }}
+          BASE: ${{ github.ref_name }}
+        run: |
+          # GitHub links the commit to its PR a few seconds after the push, so retry.
+          pr=""
+          for attempt in 1 2 3 4 5 6; do
+            pr=$(gh api "repos/${GITHUB_REPOSITORY}/commits/${SHA}/pulls" \
+              --jq "[.[] | select(.merged_at != null and .merge_commit_sha == \"${SHA}\" and .base.ref == \"${BASE}\")][0] // empty")
+            [ -n "$pr" ] && break
+            sleep 10
+          done
+          if [ -z "$pr" ]; then
+            echo "No merged PR for $SHA (direct push); nothing to release."
+            echo "found=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          number=$(jq -r .number <<<"$pr")
+          bumps=$(jq -r '[.labels[].name | capture("^(semver-)?(?<b>major|minor|patch)$").b] | unique | join(" ")' <<<"$pr")
+          if [ "$(wc -w <<<"$bumps")" -gt 1 ]; then
+            echo "::error::Conflicting version labels on #$number: $bumps"
+            exit 1
+          fi
+          echo "PR #$number, bump: ${bumps:-none}"
+          { echo "found=true"; echo "number=$number"; echo "bump=$bumps"; } >> "$GITHUB_OUTPUT"
+
+      - name: Checkout pushed commit
+        if: steps.pr.outputs.found == 'true'
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          ref: ${{ github.sha }}
+
+      - name: Work out the next version
+        id: version
+        if: steps.pr.outputs.found == 'true'
+        run: |
+          python3 .github/scripts/next_version.py \
+            --mode "${{ github.ref_name }}" \
+            --bump "${{ steps.pr.outputs.bump }}" | tee -a "$GITHUB_OUTPUT"
+
+      - name: Create and push tag
+        if: steps.version.outputs.should_tag == 'true' && steps.version.outputs.already_tagged != 'true'
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          tag="${{ steps.version.outputs.tag }}"
+          git tag -a "$tag" -m "Release $tag (#${{ steps.pr.outputs.number }})"
+          git push origin "$tag"
+
+      - name: Start the release build
+        if: steps.version.outputs.should_tag == 'true' && steps.version.outputs.already_tagged != 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          # Tags pushed with GITHUB_TOKEN don't trigger other workflows, but a
+          # workflow_dispatch does, so no personal access token is needed.
+          gh workflow run release.yml --repo "$GITHUB_REPOSITORY" --ref "${{ steps.version.outputs.tag }}"
+
+      - name: Summary
+        run: |
+          if [ "${{ steps.pr.outputs.found }}" != true ]; then
+            echo "No release: this push isn't a merged PR." >> "$GITHUB_STEP_SUMMARY"
+          elif [ "${{ steps.version.outputs.should_tag }}" != true ]; then
+            echo "No release: the PR has no semver label and there is no pending pre-release to promote." >> "$GITHUB_STEP_SUMMARY"
+          elif [ "${{ steps.version.outputs.already_tagged }}" = true ]; then
+            echo "Commit was already tagged ${{ steps.version.outputs.tag }}." >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "Tagged **${{ steps.version.outputs.tag }}**; the Release workflow has been started." >> "$GITHUB_STEP_SUMMARY"
+          fi
