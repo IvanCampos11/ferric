@@ -5,6 +5,10 @@ COPY . .
 RUN cargo build --release --locked
 
 FROM debian:bookworm-slim
+# S3 storage verifies TLS against the system trust store.
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends ca-certificates \
+ && rm -rf /var/lib/apt/lists/*
 RUN useradd --system --uid 10001 --home-dir /var/lib/ferric ferric \
  && mkdir -p /var/lib/ferric \
  && chown ferric:ferric /var/lib/ferric
