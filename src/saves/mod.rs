@@ -20,7 +20,7 @@ use std::time::Duration;
 
 use serde::Serialize;
 use sha2::{Digest, Sha256};
-use sqlx::{FromRow, SqlitePool};
+use sqlx::{AssertSqlSafe, FromRow, SqlitePool};
 use time::OffsetDateTime;
 use tokio::io::AsyncReadExt;
 
@@ -66,10 +66,10 @@ pub fn snapshot_key(id: &str) -> String {
 /// Snapshots of one player's saves for a game, newest (the cloud version)
 /// first.
 pub async fn list(pool: &SqlitePool, user_id: &str, game_id: &str) -> Result<Vec<Snapshot>> {
-    Ok(sqlx::query_as(&format!(
+    Ok(sqlx::query_as(AssertSqlSafe(format!(
         "SELECT {SNAPSHOT_COLUMNS} FROM save_snapshots
          WHERE user_id = ? AND game_id = ? AND damaged = 0 ORDER BY seq DESC"
-    ))
+    )))
     .bind(user_id)
     .bind(game_id)
     .fetch_all(pool)
@@ -79,9 +79,9 @@ pub async fn list(pool: &SqlitePool, user_id: &str, game_id: &str) -> Result<Vec
 /// A snapshot owned by `user_id`. Other players' snapshots don't exist as
 /// far as the caller is concerned.
 pub async fn get(pool: &SqlitePool, user_id: &str, id: &str) -> Result<Snapshot> {
-    sqlx::query_as(&format!(
+    sqlx::query_as(AssertSqlSafe(format!(
         "SELECT {SNAPSHOT_COLUMNS} FROM save_snapshots WHERE id = ? AND user_id = ? AND damaged = 0"
-    ))
+    )))
     .bind(id)
     .bind(user_id)
     .fetch_optional(pool)
@@ -170,10 +170,10 @@ async fn store_inner(
         ));
     }
 
-    let head: Option<Snapshot> = sqlx::query_as(&format!(
+    let head: Option<Snapshot> = sqlx::query_as(AssertSqlSafe(format!(
         "SELECT {SNAPSHOT_COLUMNS} FROM save_snapshots
          WHERE user_id = ? AND game_id = ? AND damaged = 0 ORDER BY seq DESC LIMIT 1"
-    ))
+    )))
     .bind(new.user_id)
     .bind(new.game_id)
     .fetch_optional(pool)
@@ -194,7 +194,7 @@ async fn store_inner(
 
     // Insert only if the cloud version is still the one the client started
     // from (`IS` also matches NULL = "no snapshot yet").
-    let inserted = sqlx::query_as::<_, Snapshot>(&format!(
+    let inserted = sqlx::query_as::<_, Snapshot>(AssertSqlSafe(format!(
         "INSERT INTO save_snapshots
              (id, user_id, game_id, parent_id, client_id, device_name, platform, size,
               sha256, created_at, storage)
@@ -202,7 +202,7 @@ async fn store_inner(
          WHERE ? OR (SELECT id FROM save_snapshots WHERE user_id = ? AND game_id = ?
                      AND damaged = 0 ORDER BY seq DESC LIMIT 1) IS ?
          RETURNING {SNAPSHOT_COLUMNS}"
-    ))
+    )))
     .bind(&id)
     .bind(new.user_id)
     .bind(new.game_id)
@@ -444,9 +444,9 @@ pub struct Migrated {
 /// deleting the original.
 pub async fn migrate(pool: &SqlitePool, config: &Config, stores: &Stores) -> Result<Migrated> {
     let target = stores.saves();
-    let pending: Vec<Snapshot> = sqlx::query_as(&format!(
+    let pending: Vec<Snapshot> = sqlx::query_as(AssertSqlSafe(format!(
         "SELECT {SNAPSHOT_COLUMNS} FROM save_snapshots WHERE storage <> ? ORDER BY seq"
-    ))
+    )))
     .bind(target.id())
     .fetch_all(pool)
     .await?;

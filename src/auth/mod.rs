@@ -5,7 +5,7 @@ pub mod password;
 pub mod routes;
 
 use serde::Serialize;
-use sqlx::{FromRow, SqliteConnection, SqlitePool};
+use sqlx::{AssertSqlSafe, FromRow, SqliteConnection, SqlitePool};
 use time::{Duration, OffsetDateTime};
 
 use crate::error::{is_unique_violation, Error, Result};
@@ -100,10 +100,10 @@ async fn prepare_user(input: NewUser) -> Result<(NewUser, String)> {
 }
 
 async fn insert_user(conn: &mut SqliteConnection, user: &NewUser, hash: &str) -> Result<User> {
-    let result = sqlx::query_as::<_, User>(&format!(
+    let result = sqlx::query_as::<_, User>(AssertSqlSafe(format!(
         "INSERT INTO users (id, username, display_name, password_hash, is_admin, created_at)
          VALUES (?, ?, ?, ?, ?, ?) RETURNING {USER_COLUMNS}"
-    ))
+    )))
     .bind(new_id("usr"))
     .bind(&user.username)
     .bind(user.display_name.as_deref().unwrap_or(&user.username))
@@ -134,27 +134,27 @@ pub async fn user_count(pool: &SqlitePool) -> Result<i64> {
 }
 
 pub async fn find_user(pool: &SqlitePool, id: &str) -> Result<Option<User>> {
-    Ok(
-        sqlx::query_as(&format!("SELECT {USER_COLUMNS} FROM users WHERE id = ?"))
-            .bind(id)
-            .fetch_optional(pool)
-            .await?,
-    )
+    Ok(sqlx::query_as(AssertSqlSafe(format!(
+        "SELECT {USER_COLUMNS} FROM users WHERE id = ?"
+    )))
+    .bind(id)
+    .fetch_optional(pool)
+    .await?)
 }
 
 pub async fn find_user_by_username(pool: &SqlitePool, username: &str) -> Result<Option<User>> {
-    Ok(sqlx::query_as(&format!(
+    Ok(sqlx::query_as(AssertSqlSafe(format!(
         "SELECT {USER_COLUMNS} FROM users WHERE username = ?"
-    ))
+    )))
     .bind(username.trim())
     .fetch_optional(pool)
     .await?)
 }
 
 pub async fn list_users(pool: &SqlitePool) -> Result<Vec<User>> {
-    Ok(sqlx::query_as(&format!(
+    Ok(sqlx::query_as(AssertSqlSafe(format!(
         "SELECT {USER_COLUMNS} FROM users ORDER BY username"
-    ))
+    )))
     .fetch_all(pool)
     .await?)
 }
@@ -259,10 +259,10 @@ pub async fn user_for_session(pool: &SqlitePool, token: &str) -> Result<Option<U
         .map(|column| format!("u.{column}"))
         .collect::<Vec<_>>()
         .join(", ");
-    Ok(sqlx::query_as(&format!(
+    Ok(sqlx::query_as(AssertSqlSafe(format!(
         "SELECT {columns} FROM sessions s JOIN users u ON u.id = s.user_id
          WHERE s.token_hash = ? AND s.expires_at > ? AND u.disabled_at IS NULL"
-    ))
+    )))
     .bind(hash_token(token))
     .bind(now())
     .fetch_optional(pool)

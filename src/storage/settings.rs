@@ -3,7 +3,7 @@
 
 use std::collections::HashMap;
 
-use sqlx::{FromRow, SqlitePool};
+use sqlx::{AssertSqlSafe, FromRow, SqlitePool};
 
 use crate::config::{StorageConfig, StorageKind};
 use crate::error::{Error, Result};
@@ -76,17 +76,17 @@ impl Backend {
 }
 
 pub async fn list_backends(pool: &SqlitePool) -> Result<Vec<Backend>> {
-    Ok(sqlx::query_as(&format!(
+    Ok(sqlx::query_as(AssertSqlSafe(format!(
         "SELECT {COLUMNS} FROM storage_backends ORDER BY id"
-    ))
+    )))
     .fetch_all(pool)
     .await?)
 }
 
 pub async fn get_backend(pool: &SqlitePool, id: &str) -> Result<Backend> {
-    sqlx::query_as(&format!(
+    sqlx::query_as(AssertSqlSafe(format!(
         "SELECT {COLUMNS} FROM storage_backends WHERE id = ?"
-    ))
+    )))
     .bind(id)
     .fetch_optional(pool)
     .await?

@@ -18,7 +18,7 @@ use std::sync::{Arc, Mutex};
 
 use rocket::FromFormField;
 use serde::{Deserialize, Serialize};
-use sqlx::{FromRow, SqliteConnection, SqlitePool};
+use sqlx::{AssertSqlSafe, FromRow, SqliteConnection, SqlitePool};
 use time::OffsetDateTime;
 
 use crate::config::Config;
@@ -301,7 +301,7 @@ pub fn version_dir(config: &Config, game: &Game, version_name: &str) -> Result<P
 // ---------------------------------------------------------------- games
 
 pub async fn list_games(pool: &SqlitePool, include_archived: bool) -> Result<Vec<GameListItem>> {
-    Ok(sqlx::query_as(&format!(
+    Ok(sqlx::query_as(AssertSqlSafe(format!(
         "SELECT {},
             (SELECT GROUP_CONCAT(DISTINCT v.platform) FROM game_versions v
              WHERE v.game_id = g.id AND v.manifest_status = 'ready' AND v.damaged = 0) AS platforms
@@ -309,26 +309,30 @@ pub async fn list_games(pool: &SqlitePool, include_archived: bool) -> Result<Vec
          WHERE ? OR g.archived_at IS NULL
          ORDER BY g.title COLLATE NOCASE",
         prefixed(GAME_COLUMNS, "g")
-    ))
+    )))
     .bind(include_archived)
     .fetch_all(pool)
     .await?)
 }
 
 pub async fn get_game(pool: &SqlitePool, id: &str) -> Result<Game> {
-    sqlx::query_as(&format!("SELECT {GAME_COLUMNS} FROM games WHERE id = ?"))
-        .bind(id)
-        .fetch_optional(pool)
-        .await?
-        .ok_or(Error::NotFound)
+    sqlx::query_as(AssertSqlSafe(format!(
+        "SELECT {GAME_COLUMNS} FROM games WHERE id = ?"
+    )))
+    .bind(id)
+    .fetch_optional(pool)
+    .await?
+    .ok_or(Error::NotFound)
 }
 
 pub async fn get_game_by_slug(pool: &SqlitePool, slug: &str) -> Result<Game> {
-    sqlx::query_as(&format!("SELECT {GAME_COLUMNS} FROM games WHERE slug = ?"))
-        .bind(slug)
-        .fetch_optional(pool)
-        .await?
-        .ok_or(Error::NotFound)
+    sqlx::query_as(AssertSqlSafe(format!(
+        "SELECT {GAME_COLUMNS} FROM games WHERE slug = ?"
+    )))
+    .bind(slug)
+    .fetch_optional(pool)
+    .await?
+    .ok_or(Error::NotFound)
 }
 
 fn clean_title(title: &str) -> Result<String> {
@@ -410,11 +414,11 @@ pub async fn insert_game(
     // Try the clean slug first, then one with a random suffix.
     for slug in [base_slug.clone(), format!("{base_slug}-{}", short_suffix())] {
         let timestamp = now();
-        let result = sqlx::query_as::<_, Game>(&format!(
+        let result = sqlx::query_as::<_, Game>(AssertSqlSafe(format!(
             "INSERT INTO games (id, slug, title, title_is_custom, library_id, folder,
                                 pcgamingwiki_page, steam_app_id, created_at, updated_at)
              VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING {GAME_COLUMNS}"
-        ))
+        )))
         .bind(new_id("game"))
         .bind(&slug)
         .bind(&title)
@@ -543,17 +547,18 @@ pub async fn set_game_image(
     asset: Option<&str>,
 ) -> Result<()> {
     let column = kind.column();
-    let previous: Option<Option<String>> =
-        sqlx::query_scalar(&format!("SELECT {column} FROM games WHERE id = ?"))
-            .bind(id)
-            .fetch_optional(pool)
-            .await?;
+    let previous: Option<Option<String>> = sqlx::query_scalar(AssertSqlSafe(format!(
+        "SELECT {column} FROM games WHERE id = ?"
+    )))
+    .bind(id)
+    .fetch_optional(pool)
+    .await?;
     let Some(previous) = previous else {
         return Err(Error::NotFound);
     };
-    sqlx::query(&format!(
+    sqlx::query(AssertSqlSafe(format!(
         "UPDATE games SET {column} = ?, updated_at = ? WHERE id = ?"
-    ))
+    )))
     .bind(asset)
     .bind(now())
     .bind(id)
@@ -581,19 +586,19 @@ pub async fn set_game_archived(pool: &SqlitePool, id: &str, archived: bool) -> R
 // ------------------------------------------------------------- versions
 
 pub async fn list_versions(pool: &SqlitePool, game_id: &str) -> Result<Vec<Version>> {
-    Ok(sqlx::query_as(&format!(
+    Ok(sqlx::query_as(AssertSqlSafe(format!(
         "SELECT {VERSION_COLUMNS} FROM game_versions WHERE game_id = ?
          ORDER BY created_at DESC, name DESC"
-    ))
+    )))
     .bind(game_id)
     .fetch_all(pool)
     .await?)
 }
 
 pub async fn get_version(pool: &SqlitePool, id: &str) -> Result<Version> {
-    sqlx::query_as(&format!(
+    sqlx::query_as(AssertSqlSafe(format!(
         "SELECT {VERSION_COLUMNS} FROM game_versions WHERE id = ?"
-    ))
+    )))
     .bind(id)
     .fetch_optional(pool)
     .await?
@@ -665,11 +670,11 @@ pub async fn insert_version(
     let launch_command = validate_command(input.launch_command)?;
     let setup_command = clean_setup(input.setup_command)?;
 
-    let result = sqlx::query_as::<_, Version>(&format!(
+    let result = sqlx::query_as::<_, Version>(AssertSqlSafe(format!(
         "INSERT INTO game_versions (id, game_id, name, platform, channel, promote_when_ready,
                                     launch_command, setup_command, created_at)
          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING {VERSION_COLUMNS}"
-    ))
+    )))
     .bind(new_id("ver"))
     .bind(&game.id)
     .bind(input.name)
@@ -1184,7 +1189,7 @@ pub async fn load_manifest(
 ) -> Result<Arc<manifest::Manifest>> {
     const READY: &str = "FROM version_manifests m JOIN game_versions v ON v.id = m.version_id
          WHERE m.version_id = ? AND v.manifest_status = 'ready'";
-    let build: String = sqlx::query_scalar(&format!("SELECT m.build {READY}"))
+    let build: String = sqlx::query_scalar(AssertSqlSafe(format!("SELECT m.build {READY}")))
         .bind(version_id)
         .fetch_optional(pool)
         .await?
@@ -1196,7 +1201,7 @@ pub async fn load_manifest(
     // Read the build id again with the JSON, so the pair is consistent even
     // if the version was re-indexed in between.
     let (build, json): (String, String) =
-        sqlx::query_as(&format!("SELECT m.build, m.json {READY}"))
+        sqlx::query_as(AssertSqlSafe(format!("SELECT m.build, m.json {READY}")))
             .bind(version_id)
             .fetch_optional(pool)
             .await?

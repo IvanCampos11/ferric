@@ -18,7 +18,7 @@ use std::time::Duration;
 
 use bytes::Bytes;
 use sha2::{Digest, Sha256};
-use sqlx::SqlitePool;
+use sqlx::{AssertSqlSafe, SqlitePool};
 
 use super::manifest::{self, Manifest, ManifestFile, Pack};
 use super::{Game, Version};
@@ -277,7 +277,7 @@ pub async fn present(pool: &SqlitePool, store: &str, hashes: &[&str]) -> Result<
     for batch in hashes.chunks(500) {
         let placeholders = vec!["?"; batch.len()].join(", ");
         let sql = format!("SELECT hash FROM blobs WHERE store = ? AND hash IN ({placeholders})");
-        let mut query = sqlx::query_scalar::<_, String>(&sql).bind(store);
+        let mut query = sqlx::query_scalar::<_, String>(AssertSqlSafe(sql)).bind(store);
         for hash in batch {
             query = query.bind(*hash);
         }
