@@ -44,8 +44,9 @@ scheduled database backups. Run through it once as a drill before you need it.
 
 Clients keep their pairing (tokens live in the database), installed games and
 local saves. Anything that happened after the backup was taken (new uploads,
-newer cloud saves, playtime) is missing; desktop clients re-upload their
-newest saves on the next launch.
+newer cloud saves, playtime) is missing. Desktop clients still have their
+local saves; the next cloud-save sync uploads them again, or asks which copy
+to keep if they differ from the restored cloud copy.
 
 ## Full export instead of a database backup
 
