@@ -12,7 +12,7 @@ rocket = { version = "0.5.1", features = ["json"] }
 rocket_dyn_templates = { version = "0.2", features = ["tera"] }
 
 # Storage
-sqlx = { version = "0.8", default-features = false, features = ["runtime-tokio", "sqlite", "time", "macros", "derive", "migrate"] }
+sqlx = { version = "0.9.1", default-features = false, features = ["runtime-tokio", "sqlite", "time", "macros", "derive", "migrate"] }
 
 # Runtime / plumbing
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "fs", "io-util", "sync", "time"] }
