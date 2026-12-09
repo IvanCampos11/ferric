@@ -13,7 +13,7 @@ use tracing_subscriber::{fmt, EnvFilter};
 use ferric::config::Config;
 use ferric::error::{Error, Result};
 use ferric::storage::Stores;
-use ferric::{auth, db, library};
+use ferric::{auth, library};
 
 #[derive(Parser)]
 #[command(version, about = "Self-hosted game distribution server")]
@@ -149,7 +149,7 @@ async fn run(cli: Cli) -> Result<()> {
         return Ok(());
     }
 
-    let pool = db::connect(&config.database_path()).await?;
+    let pool = ferric::upgrade::open(&config).await?;
     match command {
         Command::Serve | Command::Manifest { .. } => unreachable!(),
         Command::Migrate => println!("database is up to date"),

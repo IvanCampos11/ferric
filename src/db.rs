@@ -10,7 +10,17 @@ use crate::error::{Error, Result};
 static MIGRATOR: sqlx::migrate::Migrator = sqlx::migrate!("./migrations");
 
 /// Open (creating if needed) the database file and apply pending migrations.
+///
+/// For the server's own database use [`crate::upgrade::open`], which also
+/// takes a backup before an upgrade migrates it.
 pub async fn connect(path: &Path) -> Result<SqlitePool> {
+    let pool = open_pool(path).await?;
+    migrate(&pool).await?;
+    Ok(pool)
+}
+
+/// Open (creating if needed) the database file without migrating it.
+pub(crate) async fn open_pool(path: &Path) -> Result<SqlitePool> {
     if let Some(parent) = path.parent() {
         tokio::fs::create_dir_all(parent).await?;
     }
@@ -27,13 +37,23 @@ pub async fn connect(path: &Path) -> Result<SqlitePool> {
         .max_connections(8)
         .connect_with(options)
         .await?;
-
-    MIGRATOR
-        .run(&pool)
-        .await
-        .map_err(|error| Error::Internal(format!("database migration failed: {error}")))?;
-
     Ok(pool)
+}
+
+/// Apply pending migrations.
+pub(crate) async fn migrate(pool: &SqlitePool) -> Result<()> {
+    MIGRATOR
+        .run(pool)
+        .await
+        .map_err(|error| Error::Internal(format!("database migration failed: {error}")))
+}
+
+/// Whether this binary has migrations that aren't in `applied` yet.
+pub(crate) fn has_pending(applied: &[i64]) -> bool {
+    MIGRATOR
+        .iter()
+        .filter(|migration| !migration.migration_type.is_down_migration())
+        .any(|migration| !applied.contains(&migration.version))
 }
 
 /// Write a consistent snapshot of the database to `destination`.
