@@ -59,11 +59,16 @@ storage = "local"
 [integrity]
 # Hours between integrity checks (0 = only when you press "Check now" under
 # Admin → Storage). Game folders and local stores are re-hashed; buckets are
-# checked for missing objects. Damaged versions and saves are hidden from
-# players until fixed, and shown to admins.
+# checked for missing objects, plus a small random sample is downloaded and
+# re-hashed. Damaged versions and saves are hidden from players until fixed,
+# and shown to admins.
 interval_hours = 168
 # Read at most this fast while checking, so players don't notice.
 max_mib_per_second = 50
+# Percent of bucket objects downloaded and re-hashed each check (0 = off),
+# and the most MiB that sample may download per check (egress).
+sample_percent = 1.0
+sample_max_mib = 512
 
 [backup]
 # Hours between automatic database backups (0 = off).

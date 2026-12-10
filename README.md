@@ -269,7 +269,9 @@ at most 50 MiB/s:
 - game data, cloud saves and artwork in local stores are hashed (each is
   stored with its SHA-256);
 - buckets are checked for missing objects from a listing. S3 providers
-  checksum their own data, and downloading it all would cost egress.
+  checksum their own data, and downloading it all would cost egress, so
+  only a random sample is downloaded and re-hashed each run (1% by default,
+  at most 512 MiB; `[integrity] sample_percent` / `sample_max_mib`).
 
 A damaged version is hidden from players until it is re-indexed (if the
 files were changed on purpose), its files are restored, or the game is

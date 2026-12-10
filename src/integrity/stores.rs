@@ -2,6 +2,7 @@
 
 use std::collections::HashSet;
 
+use super::sample::DAMAGED_IN_BUCKET;
 use super::throttle::hash_reader;
 use super::Run;
 use crate::error::Result;
@@ -37,16 +38,7 @@ pub(super) async fn check_store(run: &mut Run<'_>, store: &Store) -> Result<()> 
         .await?;
     for hash in blobs {
         let key = blob_key(&hash);
-        let problem = match &listed {
-            Some(keys) => (!keys.contains(&key)).then(|| "missing from the bucket".to_string()),
-            None => match store.get(&key).await? {
-                None => Some("missing".into()),
-                Some(mut reader) => {
-                    let actual = hash_reader(&mut reader, &mut run.throttle).await?;
-                    (actual != hash).then(|| "damaged (doesn't match its SHA-256)".into())
-                }
-            },
-        };
+        let problem = object_problem(run, store, listed.as_ref(), &key, &hash).await?;
         run.report.blobs += 1;
         if let Some(problem) = problem {
             blob_damaged(run, store, &hash, &problem).await?;
@@ -66,16 +58,7 @@ pub(super) async fn check_store(run: &mut Run<'_>, store: &Store) -> Result<()> 
     .await?;
     for (id, sha256, username, title) in snapshots {
         let key = crate::saves::snapshot_key(&id);
-        let problem = match &listed {
-            Some(keys) => (!keys.contains(&key)).then(|| "missing from the bucket".to_string()),
-            None => match store.get(&key).await? {
-                None => Some("missing".into()),
-                Some(mut reader) => {
-                    let actual = hash_reader(&mut reader, &mut run.throttle).await?;
-                    (actual != sha256).then(|| "damaged (doesn't match its SHA-256)".into())
-                }
-            },
-        };
+        let problem = object_problem(run, store, listed.as_ref(), &key, &sha256).await?;
         run.report.snapshots += 1;
         run.checked_snapshots.insert(id.clone());
         if let Some(problem) = problem {
@@ -93,6 +76,40 @@ pub(super) async fn check_store(run: &mut Run<'_>, store: &Store) -> Result<()> 
         }
     }
     Ok(())
+}
+
+/// What's wrong with one stored object, if anything. Local stores are
+/// re-hashed; on buckets (`listed`) the object must be listed, and a random
+/// sample is downloaded and re-hashed too.
+async fn object_problem(
+    run: &mut Run<'_>,
+    store: &Store,
+    listed: Option<&HashSet<String>>,
+    key: &str,
+    expected: &str,
+) -> Result<Option<String>> {
+    let Some(keys) = listed else {
+        return Ok(match store.get(key).await? {
+            None => Some("missing".into()),
+            Some(mut reader) => {
+                let actual = hash_reader(&mut reader, &mut run.throttle).await?;
+                (actual != expected).then(|| "damaged (doesn't match its SHA-256)".into())
+            }
+        });
+    };
+    if !keys.contains(key) {
+        return Ok(Some("missing from the bucket".into()));
+    }
+    if !run.sampler.pick() {
+        return Ok(None);
+    }
+    Ok(match store.get(key).await? {
+        None => Some("missing from the bucket".into()),
+        Some(mut reader) => {
+            let actual = run.sample_hash(&mut reader).await?;
+            (actual != expected).then(|| DAMAGED_IN_BUCKET.into())
+        }
+    })
 }
 
 /// A game chunk or pack is gone or wrong: hide the versions that need it,

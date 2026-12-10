@@ -2,6 +2,7 @@
 
 use std::collections::HashMap;
 
+use super::sample::DAMAGED_IN_BUCKET;
 use super::throttle::hash_reader;
 use super::Run;
 use crate::error::Result;
@@ -37,6 +38,12 @@ pub(super) async fn check_artwork(run: &mut Run<'_>) -> Result<()> {
                 }
             } else if store.exists(&key).await? {
                 problem = None;
+                if run.sampler.pick() {
+                    if let Some(mut reader) = store.get(&key).await? {
+                        let actual = run.sample_hash(&mut reader).await?;
+                        problem = (actual != expected).then(|| DAMAGED_IN_BUCKET.to_string());
+                    }
+                }
                 break;
             }
         }

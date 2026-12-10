@@ -3,9 +3,10 @@
 //! * Game versions served from folders are re-hashed against their index.
 //! * Data in local stores (game chunks and packs, cloud saves, artwork) is
 //!   re-hashed; every object is named by, or recorded with, its SHA-256.
-//! * Buckets are only checked for missing objects, from a listing: S3
-//!   providers checksum their own data, and downloading everything would
-//!   cost egress.
+//! * Buckets are checked for missing objects, from a listing: S3 providers
+//!   checksum their own data, and downloading everything would cost egress.
+//!   A small random sample (`integrity.sample_percent`, at most
+//!   `integrity.sample_max_mib` per run) is also downloaded and re-hashed.
 //!
 //! Reading is throttled (`integrity.max_mib_per_second`) so the check never
 //! hogs the disk. What's found replaces the previous results:
@@ -18,6 +19,7 @@
 
 mod artwork;
 mod folders;
+mod sample;
 mod stores;
 mod throttle;
 
@@ -31,6 +33,7 @@ use crate::error::{Error, Result};
 use crate::state::AppState;
 use crate::util::now;
 
+use sample::Sampler;
 use throttle::Throttle;
 
 const LAST_REPORT: &str = "integrity.last_report";
@@ -48,6 +51,9 @@ pub struct Report {
     pub artwork: usize,
     pub bytes_read: u64,
     pub problems: usize,
+    /// Bucket objects downloaded and re-hashed (a random sample).
+    #[serde(default)]
+    pub sampled: usize,
 }
 
 impl Default for Report {
@@ -61,6 +67,7 @@ impl Default for Report {
             artwork: 0,
             bytes_read: 0,
             problems: 0,
+            sampled: 0,
         }
     }
 }
@@ -100,6 +107,7 @@ pub fn is_running(state: &AppState) -> bool {
 struct Run<'a> {
     state: &'a AppState,
     throttle: Throttle,
+    sampler: Sampler,
     report: Report,
     issues: Vec<Issue>,
     checked_versions: HashSet<String>,
@@ -148,6 +156,7 @@ async fn run_locked(state: &AppState) -> Result<Report> {
     let mut run = Run {
         state,
         throttle: Throttle::new(state.config.integrity.max_mib_per_second),
+        sampler: Sampler::new(&state.config.integrity),
         report: Report {
             started_at: now(),
             ..Default::default()
@@ -184,6 +193,7 @@ async fn run_locked(state: &AppState) -> Result<Report> {
     tracing::info!(
         problems = run.report.problems,
         bytes = run.report.bytes_read,
+        sampled = run.report.sampled,
         "integrity check finished"
     );
     Ok(run.report)

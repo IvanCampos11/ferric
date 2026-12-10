@@ -175,6 +175,11 @@ pub struct IntegrityConfig {
     pub interval_hours: u64,
     /// Read speed limit while checking, in MiB/s, so it doesn't hog the disk.
     pub max_mib_per_second: u64,
+    /// Share of bucket objects (game data, saves, artwork) downloaded and
+    /// re-hashed each check, in percent. 0 = only check they exist.
+    pub sample_percent: f64,
+    /// Most MiB downloaded from buckets for that sample per check.
+    pub sample_max_mib: u64,
 }
 
 impl Default for IntegrityConfig {
@@ -182,6 +187,8 @@ impl Default for IntegrityConfig {
         Self {
             interval_hours: 168,
             max_mib_per_second: 50,
+            sample_percent: 1.0,
+            sample_max_mib: 512,
         }
     }
 }
