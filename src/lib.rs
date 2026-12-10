@@ -17,6 +17,7 @@ pub mod saves;
 pub mod secrets;
 pub mod state;
 pub mod storage;
+pub mod upgrade;
 pub mod uploads;
 pub mod util;
 pub mod web;
@@ -112,7 +113,7 @@ pub async fn build_rocket(config: Config, pool: SqlitePool) -> Result<Rocket<Bui
 
 /// Run the server until shutdown.
 pub async fn serve(config: Config) -> Result<()> {
-    let pool = db::connect(&config.database_path()).await?;
+    let pool = upgrade::open(&config).await?;
     bootstrap(&pool, &config).await?;
 
     if config.libraries.is_empty() {
