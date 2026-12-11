@@ -116,9 +116,14 @@ pub fn ensure_free(
     needed: u64,
     min_free_mib: u64,
 ) -> crate::error::Result<()> {
-    let Some(free) = free_space(path) else {
-        return Ok(());
-    };
+    match free_space(path) {
+        Some(free) => check_free(free, needed, min_free_mib),
+        None => Ok(()),
+    }
+}
+
+/// The decision behind [`ensure_free`], given a measured amount of free space.
+fn check_free(free: u64, needed: u64, min_free_mib: u64) -> crate::error::Result<()> {
     let margin = min_free_mib.saturating_mul(1024 * 1024);
     if free < needed.saturating_add(margin) {
         return Err(crate::error::Error::InsufficientStorage(format!(
@@ -203,11 +208,24 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         // Works for a folder that doesn't exist yet (its parent is used).
         let missing = dir.path().join("not/yet/here");
+        // Free space on a shared filesystem moves while tests run in
+        // parallel, so only assert on values far from the measured one.
         if let Some(free) = free_space(&missing) {
             assert!(free > 0);
             assert!(ensure_free(&missing, 0, 0).is_ok());
-            assert!(ensure_free(&missing, free.saturating_add(1), 0).is_err());
+            assert!(ensure_free(&missing, u64::MAX, 0).is_err());
         }
+    }
+
+    #[test]
+    fn free_space_threshold() {
+        const MIB: u64 = 1024 * 1024;
+        assert!(check_free(100, 100, 0).is_ok());
+        assert!(check_free(100, 101, 0).is_err());
+        assert!(check_free(10 * MIB, 2 * MIB, 8).is_ok());
+        assert!(check_free(10 * MIB, 2 * MIB + 1, 8).is_err());
+        assert!(check_free(u64::MAX, u64::MAX, u64::MAX).is_ok());
+        assert!(check_free(0, 0, 1).is_err());
     }
 
     #[test]
