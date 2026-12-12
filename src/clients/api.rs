@@ -12,6 +12,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 use time::OffsetDateTime;
 
+use super::info::{self, Capability};
 use super::{Client, PollOutcome, POLL_INTERVAL_SECONDS};
 use crate::assets;
 use crate::auth::User;
@@ -25,6 +26,7 @@ use crate::util::format_user_code;
 
 pub fn routes() -> Vec<Route> {
     routes![
+        info::info,
         pair_start,
         pair_poll,
         me,
@@ -161,6 +163,8 @@ pub struct MeResponse {
 #[derive(Serialize)]
 pub struct ServerFeatures {
     version: &'static str,
+    api_version: u32,
+    capabilities: Vec<Capability>,
     cloud_saves: bool,
     max_save_snapshot_bytes: u64,
 }
@@ -170,6 +174,8 @@ pub fn me(state: &State<AppState>, auth: ClientAuth) -> Json<MeResponse> {
     Json(MeResponse {
         server: ServerFeatures {
             version: env!("CARGO_PKG_VERSION"),
+            api_version: info::API_VERSION,
+            capabilities: info::capabilities(&state.config),
             cloud_saves: state.config.saves.enabled,
             max_save_snapshot_bytes: state.config.saves.max_snapshot_bytes(),
         },
