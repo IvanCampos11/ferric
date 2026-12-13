@@ -235,6 +235,8 @@ pub struct GameDto {
     genres: Option<String>,
     release_date: Option<String>,
     steam_app_id: Option<i64>,
+    /// Console games: the console's title / game / disc ID (finds emulator saves).
+    title_id: Option<String>,
     /// Server-relative URLs (`/assets/...`); fetch with the same bearer token.
     cover_url: Option<String>,
     banner_url: Option<String>,
@@ -271,6 +273,7 @@ async fn game_dto(
         genres: game.genres,
         release_date: game.release_date,
         steam_app_id: game.steam_app_id,
+        title_id: game.title_id,
         updated_at: game.updated_at,
         versions,
     })
