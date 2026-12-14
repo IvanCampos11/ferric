@@ -148,11 +148,7 @@ pub fn generate(root: &Path, layout: Layout) -> io::Result<Manifest> {
         ));
     }
 
-    let mut files = Vec::new();
-    let mut packer = Packer::new(layout.pack_size);
-    let mut total_size = 0u64;
-    let mut buffer = vec![0u8; 1024 * 1024];
-
+    let mut entries = Vec::new();
     for entry in WalkDir::new(root)
         .follow_links(false)
         .sort_by_file_name()
@@ -171,12 +167,48 @@ pub fn generate(root: &Path, layout: Layout) -> io::Result<Manifest> {
         if entry.depth() == 1 && entry.file_name() == super::spec::VERSION_FILE {
             continue;
         }
-
         let relative = relative_path(root, entry.path())?;
-        let metadata = entry.metadata().map_err(io::Error::other)?;
+        entries.push((entry.into_path(), relative));
+    }
+    hash_files(entries, layout)
+}
+
+/// Like [`generate`], but only for the listed files (paths relative to
+/// `root`), e.g. one ROM and its companions in a folder of many. Every
+/// listed file must exist and be a regular file.
+pub fn generate_files(root: &Path, names: &[String], layout: Layout) -> io::Result<Manifest> {
+    let mut names: Vec<&String> = names.iter().collect();
+    names.sort();
+    names.dedup();
+    let mut entries = Vec::new();
+    for name in names {
+        let path = resolve(root, name)
+            .ok_or_else(|| io::Error::other(format!("{name}: not a plain file name")))?;
+        match std::fs::symlink_metadata(&path) {
+            Ok(metadata) if metadata.is_file() => entries.push((path, name.clone())),
+            _ => {
+                return Err(io::Error::new(
+                    io::ErrorKind::NotFound,
+                    format!("{name} is missing or not a regular file"),
+                ))
+            }
+        }
+    }
+    hash_files(entries, layout)
+}
+
+/// Hash `(path on disk, manifest path)` pairs, in order, into a manifest.
+fn hash_files(entries: Vec<(PathBuf, String)>, layout: Layout) -> io::Result<Manifest> {
+    let mut files = Vec::new();
+    let mut packer = Packer::new(layout.pack_size);
+    let mut total_size = 0u64;
+    let mut buffer = vec![0u8; 1024 * 1024];
+
+    for (path, relative) in entries {
+        let metadata = std::fs::symlink_metadata(&path)?;
         let size = metadata.len();
         let (chunks, pack) = if size > 0 && size < layout.pack_threshold {
-            let bytes = std::fs::read(entry.path())?;
+            let bytes = std::fs::read(&path)?;
             if bytes.len() as u64 != size {
                 return Err(io::Error::other(format!(
                     "{relative} changed while it was being indexed"
@@ -184,7 +216,7 @@ pub fn generate(root: &Path, layout: Layout) -> io::Result<Manifest> {
             }
             (Vec::new(), Some(packer.add(files.len(), &relative, &bytes)))
         } else {
-            let (chunks, hashed) = hash_chunks(entry.path(), layout.chunk_size, &mut buffer)?;
+            let (chunks, hashed) = hash_chunks(&path, layout.chunk_size, &mut buffer)?;
             if hashed != size {
                 return Err(io::Error::other(format!(
                     "{relative} changed while it was being indexed"
@@ -519,6 +551,25 @@ mod tests {
         let empty = &manifest.files[1];
         assert_eq!(empty.path, "empty.txt");
         assert!(empty.chunks.is_empty());
+    }
+
+    #[test]
+    fn generate_files_takes_only_the_listed_files() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("Sky Pilot.cue"), b"cue").unwrap();
+        std::fs::write(dir.path().join("Sky Pilot.bin"), b"0123456789").unwrap();
+        std::fs::write(dir.path().join("Other Game.sfc"), b"other").unwrap();
+
+        let names = vec!["Sky Pilot.cue".to_string(), "Sky Pilot.bin".to_string()];
+        let manifest = generate_files(dir.path(), &names, chunked(4)).unwrap();
+        let paths: Vec<_> = manifest.files.iter().map(|f| f.path.as_str()).collect();
+        assert_eq!(paths, vec!["Sky Pilot.bin", "Sky Pilot.cue"]);
+        assert_eq!(manifest.total_size, 13);
+
+        let missing = vec!["Gone.sfc".to_string()];
+        assert!(generate_files(dir.path(), &missing, chunked(4)).is_err());
+        let climbing = vec!["../x".to_string()];
+        assert!(generate_files(dir.path(), &climbing, chunked(4)).is_err());
     }
 
     #[test]

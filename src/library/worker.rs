@@ -90,7 +90,7 @@ async fn build(
     }
     let generation = version.index_generation;
     let game = super::get_game(pool, &version.game_id).await?;
-    let dir = match super::version_dir(config, &game, &version.name) {
+    let dir = match super::version_root(config, &game, &version) {
         Ok(dir) => dir,
         Err(error) => {
             return super::store_manifest_failure(pool, version_id, &error.to_string(), generation)
@@ -100,7 +100,12 @@ async fn build(
 
     tracing::info!(game = %game.title, version = %version.name, "building manifest");
     let started = std::time::Instant::now();
-    let result = tokio::task::spawn_blocking(move || manifest::generate(&dir, layout)).await;
+    let files = super::loose::source_files(&version);
+    let result = tokio::task::spawn_blocking(move || match files {
+        Some(files) => manifest::generate_files(&dir, &files, layout),
+        None => manifest::generate(&dir, layout),
+    })
+    .await;
 
     match result {
         Ok(Ok(manifest)) => {

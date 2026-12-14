@@ -1,15 +1,17 @@
 //! Libraries: folders waiting to be imported, scans.
 
+use rocket::form::Form;
 use rocket::request::FlashMessage;
-use rocket::{get, post, State};
+use rocket::{get, post, FromForm, State};
 use rocket_dyn_templates::{context, Template};
 use serde::Serialize;
 
+use super::game_url;
 use crate::auth::AdminUser;
 use crate::error::Result;
-use crate::library::scan;
+use crate::library::{loose_import, scan, Platform};
 use crate::state::AppState;
-use crate::web::{flash_success, flash_view, FormResult};
+use crate::web::{flash_error, flash_success, flash_view, FormResult};
 
 #[derive(Serialize)]
 struct LibraryView {
@@ -51,6 +53,11 @@ pub async fn libraries_page(
             section: "libraries",
             user: &admin.0,
             libraries,
+            consoles: Platform::ALL
+                .into_iter()
+                .filter(|platform| platform.is_emulated())
+                .map(Platform::as_str)
+                .collect::<Vec<_>>(),
             scan_summary: last_scan.as_ref().map(|report| report.summary()),
             last_scan,
             auto_scan: state.config.scan.auto_import && state.config.scan.interval_minutes > 0,
@@ -66,5 +73,41 @@ pub async fn scan_now(state: &State<AppState>, _admin: AdminUser) -> FormResult 
     flash_success(
         "/admin/libraries",
         format!("Scan finished. {}", report.summary()),
+    )
+}
+
+#[derive(FromForm)]
+pub struct ImportFileForm {
+    library_id: String,
+    path: String,
+    platform: String,
+    title: String,
+}
+
+/// Import one loose game file (ROM, disc image) as a game.
+#[post("/admin/libraries/import-file", data = "<form>")]
+pub async fn import_file(
+    state: &State<AppState>,
+    _admin: AdminUser,
+    form: Form<ImportFileForm>,
+) -> FormResult {
+    let platform = Platform::parse(&form.platform);
+    let (game, version) = match loose_import::import(
+        state,
+        &form.library_id,
+        &form.path,
+        platform,
+        Some(&form.title),
+    )
+    .await
+    {
+        Ok(imported) => imported,
+        Err(error) => return flash_error("/admin/libraries", error),
+    };
+    state.manifests.enqueue(&version.id);
+    state.metadata.request(&state.pool, &game.id, false).await?;
+    flash_success(
+        game_url(&game.id, "versions"),
+        format!("Imported \"{}\". Its file is being indexed.", game.title),
     )
 }
