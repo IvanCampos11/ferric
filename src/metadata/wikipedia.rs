@@ -77,7 +77,9 @@ pub async fn find(
 }
 
 /// Search results whose game name matches `title`: exact matches first, then
-/// ones where one name contains the other. At most three, to stay polite.
+/// longer names that contain it (subtitles, editions). Never a shorter name
+/// or one with different numbers: that's another game in the series. At
+/// most three, to stay polite.
 pub fn ranked(title: &str, results: &[String]) -> Vec<String> {
     let wanted = normalize(title);
     if wanted.is_empty() {
@@ -92,11 +94,37 @@ pub fn ranked(title: &str, results: &[String]) -> Vec<String> {
         }
         if have == wanted {
             exact.push(page.clone());
-        } else if have.contains(&wanted) || wanted.contains(&have) {
+        } else if have.contains(&wanted) && numbers(&game_name(page)) == numbers(title) {
             close.push(page.clone());
         }
     }
     exact.into_iter().chain(close).take(3).collect()
+}
+
+/// Sequel markers in a name: digit groups and roman numerals II-XX.
+fn numbers(name: &str) -> Vec<String> {
+    const ROMAN: [&str; 19] = [
+        "ii", "iii", "iv", "v", "vi", "vii", "viii", "ix", "x", "xi", "xii", "xiii", "xiv", "xv",
+        "xvi", "xvii", "xviii", "xix", "xx",
+    ];
+    let mut found: Vec<String> = name
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|t| !t.is_empty())
+        .flat_map(|token| {
+            let lower = token.to_lowercase();
+            if ROMAN.contains(&lower.as_str()) {
+                return vec![lower];
+            }
+            // "Game2" or "4K": keep each digit group.
+            lower
+                .split(|c: char| !c.is_ascii_digit())
+                .filter(|d| !d.is_empty())
+                .map(|d| d.trim_start_matches('0').to_string())
+                .collect()
+        })
+        .collect();
+    found.sort();
+    found
 }
 
 /// "Some Game (2004 video game)" -> "Some Game".
@@ -428,6 +456,7 @@ mod tests {
         let results = vec![
             "Sky Pilot".to_string(),
             "Sky Pilot Adventure 2".to_string(),
+            "Sky Pilot Adventure: Deluxe Edition".to_string(),
             "Sky Pilot Adventure (video game)".to_string(),
             "Unrelated".to_string(),
         ];
@@ -435,11 +464,18 @@ mod tests {
             ranked("Sky Pilot Adventure", &results),
             vec![
                 "Sky Pilot Adventure (video game)".to_string(),
-                "Sky Pilot".to_string(),
-                "Sky Pilot Adventure 2".to_string(),
+                "Sky Pilot Adventure: Deluxe Edition".to_string(),
             ]
         );
         assert!(ranked("Nothing Alike", &results).is_empty());
+        // A sequel never matches the first game, or the other way round.
+        let series = vec!["Sky Pilot".to_string(), "Sky Pilot III".to_string()];
+        assert!(ranked("Sky Pilot 6 - Return", &series).is_empty());
+        assert_eq!(ranked("Sky Pilot II", &series), Vec::<String>::new());
+        assert_eq!(
+            ranked("Sky Pilot III", &series),
+            vec!["Sky Pilot III".to_string()]
+        );
     }
 
     #[test]
