@@ -11,6 +11,7 @@
 //! * Blobs no version or unfinished upload needs are removed after a grace
 //!   period ([`collect_garbage`]).
 
+use sqlx::AssertSqlSafe;
 use std::collections::HashSet;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
@@ -277,7 +278,7 @@ pub async fn present(pool: &SqlitePool, store: &str, hashes: &[&str]) -> Result<
     for batch in hashes.chunks(500) {
         let placeholders = vec!["?"; batch.len()].join(", ");
         let sql = format!("SELECT hash FROM blobs WHERE store = ? AND hash IN ({placeholders})");
-        let mut query = sqlx::query_scalar::<_, String>(&sql).bind(store);
+        let mut query = sqlx::query_scalar::<_, String>(AssertSqlSafe(sql)).bind(store);
         for hash in batch {
             query = query.bind(*hash);
         }

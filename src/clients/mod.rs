@@ -9,6 +9,7 @@ pub mod api;
 pub mod routes;
 
 use serde::Serialize;
+use sqlx::AssertSqlSafe;
 use sqlx::{FromRow, SqlitePool};
 use time::{Duration, OffsetDateTime};
 
@@ -202,9 +203,9 @@ pub async fn poll_pairing(pool: &SqlitePool, poll_token: &str) -> Result<PollOut
 
 /// Resolve a client bearer token to an active client and its (enabled) user.
 pub async fn authenticate(pool: &SqlitePool, token: &str) -> Result<Option<(Client, User)>> {
-    let client: Option<Client> = sqlx::query_as(&format!(
+    let client: Option<Client> = sqlx::query_as(AssertSqlSafe(format!(
         "SELECT {CLIENT_COLUMNS} FROM clients WHERE token_hash = ? AND revoked_at IS NULL"
-    ))
+    )))
     .bind(hash_token(token))
     .fetch_optional(pool)
     .await?;
@@ -233,10 +234,10 @@ pub async fn authenticate(pool: &SqlitePool, token: &str) -> Result<Option<(Clie
 }
 
 pub async fn list_for_user(pool: &SqlitePool, user_id: &str) -> Result<Vec<Client>> {
-    Ok(sqlx::query_as(&format!(
+    Ok(sqlx::query_as(AssertSqlSafe(format!(
         "SELECT {CLIENT_COLUMNS} FROM clients WHERE user_id = ? AND revoked_at IS NULL
          ORDER BY created_at DESC"
-    ))
+    )))
     .bind(user_id)
     .fetch_all(pool)
     .await?)

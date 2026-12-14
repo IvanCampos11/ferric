@@ -8,11 +8,11 @@ publish = false
 
 [dependencies]
 # Web
-rocket = { version = "0.5.1", features = ["json"] }
+rocket = { version = "0.5.1", default-features = false, features = ["json"] }
 rocket_dyn_templates = { version = "0.2", features = ["tera"] }
 
 # Storage
-sqlx = { version = "0.8", default-features = false, features = ["runtime-tokio", "sqlite", "time", "macros", "derive", "migrate"] }
+sqlx = { version = "0.9", default-features = false, features = ["runtime-tokio", "sqlite", "time", "macros", "derive", "migrate"] }
 
 # Runtime / plumbing
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "fs", "io-util", "sync", "time"] }
@@ -34,7 +34,7 @@ rand = "0.8"
 sha2 = "0.10"
 hex = "0.4"
 rpassword = "7"
-object_store = { version = "0.12.5", default-features = false, features = ["aws", "tls-webpki-roots"] }
+object_store = { version = "0.14.3", default-features = false, features = ["aws", "ring"] }
 bytes = "1.11.1"
 futures-util = "0.3.32"
 tokio-util = { version = "0.7.18", features = ["io"] }
