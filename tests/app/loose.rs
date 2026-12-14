@@ -96,14 +96,21 @@ async fn scan_imports_each_game_file_as_a_game() {
 
     // Downloads serve the file from the console folder.
     let token = app.pair_client("Deck").await;
-    let (status, manifest) = app
+    let (status, body) = app
         .api_get(
             &format!("/api/v1/client/versions/{}/manifest", version.id),
             &token,
         )
         .await;
     assert_eq!(status, Status::Ok);
-    let chunks = manifest["files"][0]["chunks"].as_array().unwrap().len();
+    assert_eq!(
+        body["manifest"]["files"][0]["path"],
+        "Tide Runner (USA).bin"
+    );
+    let chunks = body["manifest"]["files"][0]["chunks"]
+        .as_array()
+        .unwrap()
+        .len();
     let mut bytes = Vec::new();
     for index in 0..chunks {
         let response = app
