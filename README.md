@@ -195,6 +195,13 @@ app ID and re-fetch (this replaces existing data), upload your own cover or
 banner, or edit any field. Set `[metadata] enabled = false` for a fully offline
 server.
 
+**SteamGridDB (optional).** With a free API key from
+https://www.steamgriddb.com/profile/preferences/api, covers (600×900) and
+banners come from SteamGridDB's community artwork first, for PC and console
+games alike. Set `FERRIC_STEAMGRIDDB_API_KEY` in the container's environment
+(or `steamgriddb_api_key` under `[metadata]`). Only static images not marked
+NSFW, humor or epilepsy are used.
+
 Save locations use PCGamingWiki's path variables (`{localappdata}`,
 `{xdgdatahome}`, `{game}`, …). See [docs/client-api.md](docs/client-api.md#save-locations).
 PCGamingWiki content is CC BY-NC-SA 3.0, and Steam artwork belongs to its
