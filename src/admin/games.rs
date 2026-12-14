@@ -291,6 +291,7 @@ pub async fn update_game(
 #[derive(FromForm)]
 pub struct MetadataForm {
     pcgamingwiki_page: Option<String>,
+    wikipedia_page: Option<String>,
     steam_app_id: Option<String>,
     title_id: Option<String>,
 }
@@ -317,6 +318,7 @@ pub async fn fetch_metadata(
         &state.pool,
         id,
         form.pcgamingwiki_page.as_deref(),
+        form.wikipedia_page.as_deref(),
         steam_app_id,
     )
     .await

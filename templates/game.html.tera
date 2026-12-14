@@ -20,6 +20,7 @@
 </div>
 
 {% if game.description %}<div class="description">{{ game.description }}</div>{% endif %}
+{% if game.wikipedia_page %}<p class="muted small">Details from <a href="https://en.wikipedia.org/wiki/{{ game.wikipedia_page | replace(from=' ', to='_') | urlencode }}" rel="noopener noreferrer">Wikipedia</a> (<a href="https://creativecommons.org/licenses/by-sa/4.0/" rel="noopener noreferrer">CC BY-SA</a>).</p>{% endif %}
 
 <h2>Versions</h2>
 {% if versions | length == 0 %}
