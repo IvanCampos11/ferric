@@ -1,15 +1,21 @@
 //! Automatic game metadata: descriptions, artwork and save locations.
 //!
-//! Sources (both free, no API keys):
+//! Sources (all free, no API keys):
 //! * PCGamingWiki: finds the game, developers/genres/release date, the Steam
 //!   app id, a cover fallback, and save-game locations.
 //! * Steam store: description and artwork, when a Steam app id is known.
+//! * Wikipedia: console games (searched with the console's name), and the
+//!   gaps PCGamingWiki and Steam leave for PC games.
+//! * libretro-thumbnails: console box art and screenshots, matched by the
+//!   ROM's file name.
 //!
 //! Lookups run on a background queue, one game at a time, with a pause
 //! between jobs to be polite to both services.
 
+pub mod libretro;
 pub mod pcgw;
 pub mod steam;
+pub mod wikipedia;
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -114,7 +120,8 @@ async fn run(http: &reqwest::Client, pool: &SqlitePool, stores: &Stores, job: &J
         Err(crate::error::Error::NotFound) => return Ok(()),
         Err(error) => return Err(error),
     };
-    match fetch(http, &game).await {
+    let target = target(pool, &game.id).await?;
+    match fetch(http, &game, target.as_ref()).await {
         Ok(Some(fetched)) => {
             apply(pool, stores, &game, fetched, job.overwrite).await?;
             library::set_metadata_status(pool, &game.id, "done", None).await?;
@@ -126,7 +133,7 @@ async fn run(http: &reqwest::Client, pool: &SqlitePool, stores: &Stores, job: &J
                 &game.id,
                 "not_found",
                 Some(
-                    "No matching PCGamingWiki page or Steam app. Set one on the game's admin page.",
+                    "Nothing matched on PCGamingWiki, Steam or Wikipedia. Set a page on the game's admin page.",
                 ),
             )
             .await?;
@@ -139,11 +146,66 @@ async fn run(http: &reqwest::Client, pool: &SqlitePool, stores: &Stores, job: &J
     Ok(())
 }
 
+/// What a game's current (else newest) version runs on, and its launch file.
+pub struct Target {
+    pub platform: library::Platform,
+    pub launch: String,
+}
+
+async fn target(pool: &SqlitePool, game_id: &str) -> Result<Option<Target>> {
+    let row: Option<(String, String)> = sqlx::query_as(
+        "SELECT platform, launch_command FROM game_versions WHERE game_id = ?
+         ORDER BY is_current DESC, created_at DESC LIMIT 1",
+    )
+    .bind(game_id)
+    .fetch_optional(pool)
+    .await?;
+    Ok(row.and_then(|(platform, launch)| {
+        Some(Target {
+            platform: library::Platform::parse(&platform)?,
+            launch,
+        })
+    }))
+}
+
+/// A console's name as Wikipedia writes it (searches add it).
+pub fn console_name(platform: &str) -> &'static str {
+    match platform {
+        "switch" => "Nintendo Switch",
+        "gamecube" => "GameCube",
+        "wii" => "Wii",
+        "nes" => "Nintendo Entertainment System",
+        "snes" => "Super Nintendo Entertainment System",
+        "n64" => "Nintendo 64",
+        "gb" => "Game Boy",
+        "gbc" => "Game Boy Color",
+        "gba" => "Game Boy Advance",
+        "nds" => "Nintendo DS",
+        "genesis" => "Sega Genesis",
+        "ps1" => "PlayStation",
+        "ps2" => "PlayStation 2",
+        "psp" => "PlayStation Portable",
+        _ => "PC",
+    }
+}
+
+/// The ROM's file name without extension, from a launch command.
+pub fn rom_stem(launch: &str) -> Option<String> {
+    let file = launch.trim().trim_matches(['"', '\'']);
+    let name = file.rsplit(['/', '\\']).next()?;
+    let stem = match name.rfind('.') {
+        Some(i) if i > 0 => &name[..i],
+        _ => name,
+    };
+    (!stem.trim().is_empty()).then(|| stem.trim().to_string())
+}
+
 #[derive(Debug, Default)]
 pub struct Fetched {
     /// Official title (the matched PCGamingWiki page).
     pub title: Option<String>,
     pub pcgamingwiki_page: Option<String>,
+    pub wikipedia_page: Option<String>,
     pub steam_app_id: Option<i64>,
     pub description: Option<String>,
     pub developers: Option<String>,
@@ -156,7 +218,99 @@ pub struct Fetched {
 }
 
 /// Look the game up. `Ok(None)` means nothing matched.
-async fn fetch(http: &reqwest::Client, game: &Game) -> Result<Option<Fetched>, String> {
+async fn fetch(
+    http: &reqwest::Client,
+    game: &Game,
+    target: Option<&Target>,
+) -> Result<Option<Fetched>, String> {
+    if let Some(target) = target.filter(|t| t.platform.is_emulated()) {
+        if let Some(fetched) = fetch_console(http, game, target).await? {
+            return Ok(Some(fetched));
+        }
+        // Not on Wikipedia or libretro: maybe it came out on PC too.
+    }
+    let mut fetched = fetch_pc(http, game).await?;
+    let gaps = fetched.as_ref().is_none_or(|f| {
+        f.description.is_none()
+            || f.cover.is_none()
+            || f.developers.is_none()
+            || f.genres.is_none()
+            || f.release_date.is_none()
+    });
+    if gaps {
+        let title = fetched
+            .as_ref()
+            .and_then(|f| f.title.clone())
+            .unwrap_or_else(|| game.title.clone());
+        let platform = target.map_or("PC", |t| console_name(t.platform.as_str()));
+        match wikipedia::find(http, game.wikipedia_page.as_deref(), &title, platform).await {
+            Ok(Some(article)) => {
+                let fetched = fetched.get_or_insert_with(Fetched::default);
+                fill_from_wikipedia(http, fetched, article).await;
+            }
+            Ok(None) => {}
+            // Extra details only: a Wikipedia hiccup shouldn't fail the lookup.
+            Err(error) => tracing::debug!(game = %game.title, %error, "wikipedia lookup failed"),
+        }
+    }
+    Ok(fetched)
+}
+
+/// Wikipedia (text, cover) and libretro (box art, screenshot).
+async fn fetch_console(
+    http: &reqwest::Client,
+    game: &Game,
+    target: &Target,
+) -> Result<Option<Fetched>, String> {
+    let platform = target.platform.as_str();
+    let mut fetched = Fetched::default();
+    let article = wikipedia::find(
+        http,
+        game.wikipedia_page.as_deref(),
+        &game.title,
+        console_name(platform),
+    )
+    .await?;
+    let found_article = article.is_some();
+    // libretro art is the console's own box, so it goes first.
+    let stem = rom_stem(&target.launch);
+    let title = article
+        .as_ref()
+        .map_or(game.title.as_str(), |a| a.title.as_str());
+    let art = libretro::find(http, platform, stem.as_deref(), title).await;
+    let found_art = art.boxart.is_some();
+    fetched.cover = art.boxart;
+    fetched.banner = art.snap;
+    if let Some(article) = article {
+        fetched.title = Some(article.title.clone());
+        fill_from_wikipedia(http, &mut fetched, article).await;
+    }
+    Ok((found_article || found_art).then_some(fetched))
+}
+
+/// Fill what's still empty from a Wikipedia article.
+async fn fill_from_wikipedia(
+    http: &reqwest::Client,
+    fetched: &mut Fetched,
+    article: wikipedia::Article,
+) {
+    fetched.wikipedia_page = Some(article.page);
+    fetched.description = fetched.description.take().or(article.description);
+    fetched.developers = fetched.developers.take().or(article.developers);
+    fetched.publishers = fetched.publishers.take().or(article.publishers);
+    fetched.genres = fetched.genres.take().or(article.genres);
+    fetched.release_date = fetched.release_date.take().or(article.release_date);
+    if fetched.cover.is_none() {
+        if let Some(file) = article.cover_file {
+            if let Ok(Some(url)) = wikipedia::image_url(http, &file, COVER_WIDTH).await {
+                fetched.cover = download_image(http, &url).await;
+            }
+        }
+    }
+}
+
+/// PCGamingWiki and Steam.
+async fn fetch_pc(http: &reqwest::Client, game: &Game) -> Result<Option<Fetched>, String> {
     let query = game.pcgamingwiki_page.as_deref().unwrap_or(&game.title);
     let page = pcgw::find_page(http, query).await?;
 
@@ -283,8 +437,8 @@ pub async fn apply(
 
     sqlx::query(
         "UPDATE games SET title = ?, description = ?, developers = ?, publishers = ?, genres = ?,
-             release_date = ?, pcgamingwiki_page = ?, steam_app_id = ?, save_locations_json = ?,
-             updated_at = ?
+             release_date = ?, pcgamingwiki_page = ?, wikipedia_page = ?, steam_app_id = ?,
+             save_locations_json = ?, updated_at = ?
          WHERE id = ?",
     )
     .bind(title)
@@ -296,6 +450,11 @@ pub async fn apply(
     .bind(pick(
         &game.pcgamingwiki_page,
         fetched.pcgamingwiki_page,
+        overwrite,
+    ))
+    .bind(pick(
+        &game.wikipedia_page,
+        fetched.wikipedia_page,
         overwrite,
     ))
     .bind(steam_app_id)

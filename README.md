@@ -16,7 +16,9 @@ with a pairing code and downloads games in verified, resumable chunks.
   scans import it automatically; otherwise import from the web UI.
 - **Automatic metadata.** Descriptions, developers, genres, cover art,
   banners and **save-game locations** come from PCGamingWiki and the Steam
-  store. Both are free and need no API keys. You can also upload your own artwork.
+  store; console games use Wikipedia and libretro's box art, and Wikipedia
+  fills gaps for PC games too. All free, no API keys. You can also upload your
+  own artwork.
 - **Updates.** Versions have a `stable` or `beta` channel and one *current*
   version per platform and channel. Clients ask for a delta and download only
   the chunks that changed.
@@ -178,7 +180,17 @@ indexed anyway, indexing fails with a clear message and is retried.
 When a game is imported, Ferric looks it up on PCGamingWiki and, if a Steam app
 ID is known, on the Steam store. It only fills in empty fields, so your edits
 survive. A title that is still just the folder name is replaced with the
-official one. On a game's admin page you can set the PCGamingWiki page or Steam
+official one.
+
+Console games (Switch, GameCube, retro systems…) are looked up on Wikipedia,
+searching with the console's name, and get box art and a screenshot from
+[libretro-thumbnails](https://github.com/libretro-thumbnails), matched by the
+ROM's file name (No-Intro / Redump names work best). PC games that
+PCGamingWiki and Steam leave incomplete get the missing description, cover,
+developers, genres or release date from Wikipedia. Wikipedia text is CC BY-SA;
+the game page links to the article.
+
+On a game's admin page you can set the PCGamingWiki page, Wikipedia page or Steam
 app ID and re-fetch (this replaces existing data), upload your own cover or
 banner, or edit any field. Set `[metadata] enabled = false` for a fully offline
 server.

@@ -609,10 +609,10 @@ pub async fn finish(state: &AppState, upload: &Upload) -> Result<Finished> {
                 None,
             )
             .await?;
-            state.metadata.request(pool, &game.id, false).await?;
             game
         }
     };
+    let new_game = upload.game_id.is_none();
     if let Some(title_id) = upload.title_id.as_deref() {
         library::set_title_id(pool, &game.id, Some(title_id)).await?;
     }
@@ -636,6 +636,11 @@ pub async fn finish(state: &AppState, upload: &Upload) -> Result<Finished> {
     )
     .await?;
     library::store_manifest_with_content(pool, &version.id, &manifest, Some(&upload.store)).await?;
+    // After the version exists, so the lookup knows the platform (consoles
+    // use other sources) and the ROM's file name.
+    if new_game {
+        state.metadata.request(pool, &game.id, false).await?;
+    }
     // Only now: until the version references its blobs, the upload keeps
     // them from being cleaned up.
     sqlx::query("DELETE FROM uploads WHERE id = ?")

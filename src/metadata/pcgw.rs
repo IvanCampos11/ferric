@@ -34,20 +34,30 @@ pub async fn find_page(http: &reqwest::Client, query: &str) -> Result<Option<Pag
 }
 
 async fn api_get(http: &reqwest::Client, params: &[(&str, &str)]) -> Result<Value, String> {
+    api_get_at(http, API, "PCGamingWiki", params).await
+}
+
+/// A MediaWiki API request against `api` (JSON, format version 2).
+pub(crate) async fn api_get_at(
+    http: &reqwest::Client,
+    api: &str,
+    site: &str,
+    params: &[(&str, &str)],
+) -> Result<Value, String> {
     let response = http
-        .get(API)
+        .get(api)
         .query(params)
         .query(&[("format", "json"), ("formatversion", "2")])
         .send()
         .await
-        .map_err(|error| format!("PCGamingWiki request failed: {error}"))?;
+        .map_err(|error| format!("{site} request failed: {error}"))?;
     if !response.status().is_success() {
-        return Err(format!("PCGamingWiki returned {}", response.status()));
+        return Err(format!("{site} returned {}", response.status()));
     }
     response
         .json()
         .await
-        .map_err(|error| format!("PCGamingWiki sent invalid JSON: {error}"))
+        .map_err(|error| format!("{site} sent invalid JSON: {error}"))
 }
 
 async fn fetch_page(http: &reqwest::Client, title: &str) -> Result<Option<Page>, String> {
@@ -102,7 +112,7 @@ async fn search(http: &reqwest::Client, query: &str) -> Result<Vec<String>, Stri
         .unwrap_or_default())
 }
 
-fn normalize(text: &str) -> String {
+pub(crate) fn normalize(text: &str) -> String {
     text.chars()
         .filter(|c| c.is_alphanumeric())
         .flat_map(char::to_lowercase)
@@ -157,7 +167,7 @@ pub async fn image_url(
 // ---------------------------------------------------------- wikitext parsing
 
 /// One template invocation: `parts[0]` is the name, the rest its arguments.
-fn template_at(text: &str, start: usize) -> Option<(usize, Vec<&str>)> {
+pub(crate) fn template_at(text: &str, start: usize) -> Option<(usize, Vec<&str>)> {
     let bytes = text.as_bytes();
     let mut i = start + 2;
     let mut depth = 1usize;
@@ -323,7 +333,7 @@ fn clean_path(raw: &str) -> String {
 }
 
 /// Remove `<ref>…</ref>`, `<ref …/>` and `<!-- … -->`.
-fn strip_tags(text: &str) -> String {
+pub(crate) fn strip_tags(text: &str) -> String {
     let mut out = String::new();
     let mut rest = text;
     loop {
@@ -359,7 +369,7 @@ fn strip_tags(text: &str) -> String {
 }
 
 /// Plain text from a short wikitext value: drop refs/templates, unwrap links.
-fn strip_markup(text: &str) -> String {
+pub(crate) fn strip_markup(text: &str) -> String {
     let cleaned = clean_path(text); // also removes templates and refs
     let mut out = String::new();
     let mut rest = cleaned.as_str();

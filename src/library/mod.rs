@@ -151,6 +151,8 @@ pub struct Game {
     /// Console ID (Switch title ID, GameCube/Wii game ID, PSP disc ID...).
     pub title_id: Option<String>,
     pub pcgamingwiki_page: Option<String>,
+    /// Wikipedia article used for metadata (console games, PC gaps).
+    pub wikipedia_page: Option<String>,
     pub cover_image: Option<String>,
     pub banner_image: Option<String>,
     pub save_locations_json: Option<String>,
@@ -315,7 +317,7 @@ impl ImageKind {
 
 const GAME_COLUMNS: &str =
     "id, slug, title, title_is_custom, description, library_id, folder, developers, \
-     publishers, genres, release_date, steam_app_id, title_id, pcgamingwiki_page, cover_image, \
+     publishers, genres, release_date, steam_app_id, title_id, pcgamingwiki_page, wikipedia_page, cover_image, \
      banner_image, save_locations_json, save_locations_custom, metadata_status, metadata_error, metadata_fetched_at, \
      created_at, updated_at, archived_at";
 const VERSION_COLUMNS: &str = "id, game_id, name, platform, channel, is_current, \
@@ -563,17 +565,21 @@ pub async fn set_metadata_hints(
     pool: &SqlitePool,
     id: &str,
     pcgamingwiki_page: Option<&str>,
+    wikipedia_page: Option<&str>,
     steam_app_id: Option<i64>,
 ) -> Result<()> {
     if steam_app_id.is_some_and(|app_id| app_id <= 0) {
         return Err(Error::bad_request("Steam app ID must be a positive number"));
     }
-    sqlx::query("UPDATE games SET pcgamingwiki_page = ?, steam_app_id = ? WHERE id = ?")
-        .bind(clean_text(pcgamingwiki_page, 200, "PCGamingWiki page")?)
-        .bind(steam_app_id)
-        .bind(id)
-        .execute(pool)
-        .await?;
+    sqlx::query(
+        "UPDATE games SET pcgamingwiki_page = ?, wikipedia_page = ?, steam_app_id = ? WHERE id = ?",
+    )
+    .bind(clean_text(pcgamingwiki_page, 200, "PCGamingWiki page")?)
+    .bind(clean_text(wikipedia_page, 200, "Wikipedia page")?)
+    .bind(steam_app_id)
+    .bind(id)
+    .execute(pool)
+    .await?;
     Ok(())
 }
 
