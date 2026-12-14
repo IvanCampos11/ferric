@@ -52,6 +52,9 @@ pub struct NewUpload {
     pub new_game: Option<NewGame>,
     pub version: NewUploadVersion,
     pub manifest: Manifest,
+    /// Console title ID / game ID for the game (emulator save locations).
+    #[serde(default)]
+    pub title_id: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -87,6 +90,7 @@ pub struct Upload {
     pub game_id: Option<String>,
     pub game_folder: String,
     pub game_title: Option<String>,
+    pub title_id: Option<String>,
     pub version_name: String,
     pub platform: String,
     pub channel: String,
@@ -100,7 +104,8 @@ pub struct Upload {
     pub updated_at: OffsetDateTime,
 }
 
-const UPLOAD_COLUMNS: &str = "id, user_id, library_id, game_id, game_folder, game_title, \
+const UPLOAD_COLUMNS: &str =
+    "id, user_id, library_id, game_id, game_folder, game_title, title_id, \
      version_name, platform, channel, launch_command, setup_command, make_current, store, \
      total_size, file_count, created_at, updated_at";
 
@@ -280,6 +285,7 @@ pub async fn create(
         Some(setup) => Some(library::validate_command(setup)?),
     };
     let manifest = check_manifest(request.manifest, config.manifest_layout)?;
+    let title_id = library::clean_title_id(request.title_id.as_deref())?;
 
     let (library, game_id, folder, title) = match (&request.game_id, &request.new_game) {
         (Some(game_id), None) => {
@@ -380,9 +386,9 @@ pub async fn create(
     let mut tx = pool.begin().await?;
     let upload = sqlx::query_as::<_, Upload>(AssertSqlSafe(format!(
         "INSERT INTO uploads (id, user_id, client_id, library_id, game_id, game_folder,
-             game_title, version_name, platform, channel, launch_command, setup_command,
+             game_title, title_id, version_name, platform, channel, launch_command, setup_command,
              make_current, store, total_size, file_count, created_at, updated_at, manifest_json)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
          RETURNING {UPLOAD_COLUMNS}"
     )))
     .bind(new_id("upl"))
@@ -392,6 +398,7 @@ pub async fn create(
     .bind(&game_id)
     .bind(&folder)
     .bind(&title)
+    .bind(&title_id)
     .bind(&version.name)
     .bind(version.platform.as_str())
     .bind(version.channel.as_str())
@@ -606,6 +613,9 @@ pub async fn finish(state: &AppState, upload: &Upload) -> Result<Finished> {
             game
         }
     };
+    if let Some(title_id) = upload.title_id.as_deref() {
+        library::set_title_id(pool, &game.id, Some(title_id)).await?;
+    }
     let platform = Platform::parse(&upload.platform)
         .ok_or_else(|| Error::Internal("invalid platform stored for upload".into()))?;
     let channel = Channel::ALL
