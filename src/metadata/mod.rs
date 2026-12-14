@@ -8,6 +8,8 @@
 //!   gaps PCGamingWiki and Steam leave for PC games.
 //! * libretro-thumbnails: console box art and screenshots, matched by the
 //!   ROM's file name.
+//! * SteamGridDB (optional, free API key): covers and banners for any game,
+//!   preferred over the others when configured.
 //!
 //! Lookups run on a background queue, one game at a time, with a pause
 //! between jobs to be polite to both services.
@@ -15,6 +17,7 @@
 pub mod libretro;
 pub mod pcgw;
 pub mod steam;
+pub mod steamgriddb;
 pub mod wikipedia;
 
 use std::sync::Arc;
@@ -100,9 +103,10 @@ pub async fn start(pool: SqlitePool, config: Arc<Config>, stores: Stores) -> Res
         });
     }
 
+    let sgdb_key = config.metadata.steamgriddb_api_key.clone();
     tokio::spawn(async move {
         while let Some(job) = receiver.recv().await {
-            if let Err(error) = run(&http, &pool, &stores, &job).await {
+            if let Err(error) = run(&http, &pool, &stores, &job, sgdb_key.as_deref()).await {
                 tracing::error!(game_id = %job.game_id, %error, "metadata job failed");
             }
             tokio::time::sleep(PAUSE_BETWEEN_JOBS).await;
@@ -114,14 +118,24 @@ pub async fn start(pool: SqlitePool, config: Arc<Config>, stores: Stores) -> Res
     })
 }
 
-async fn run(http: &reqwest::Client, pool: &SqlitePool, stores: &Stores, job: &Job) -> Result<()> {
+async fn run(
+    http: &reqwest::Client,
+    pool: &SqlitePool,
+    stores: &Stores,
+    job: &Job,
+    sgdb_key: Option<&str>,
+) -> Result<()> {
     let game = match library::get_game(pool, &job.game_id).await {
         Ok(game) => game,
         Err(crate::error::Error::NotFound) => return Ok(()),
         Err(error) => return Err(error),
     };
     let target = target(pool, &game.id).await?;
-    match fetch(http, &game, target.as_ref()).await {
+    let fetched = match fetch(http, &game, target.as_ref()).await {
+        Ok(fetched) => Ok(with_steamgriddb(http, sgdb_key, &game, fetched).await),
+        Err(error) => Err(error),
+    };
+    match fetched {
         Ok(Some(fetched)) => {
             apply(pool, stores, &game, fetched, job.overwrite).await?;
             library::set_metadata_status(pool, &game.id, "done", None).await?;
@@ -254,6 +268,58 @@ async fn fetch(
         }
     }
     Ok(fetched)
+}
+
+/// Covers and banners from SteamGridDB, replacing the other sources' art.
+/// Any SteamGridDB problem only logs: the rest of the lookup still counts.
+async fn with_steamgriddb(
+    http: &reqwest::Client,
+    key: Option<&str>,
+    game: &Game,
+    fetched: Option<Fetched>,
+) -> Option<Fetched> {
+    let Some(key) = key else { return fetched };
+    let title = fetched
+        .as_ref()
+        .and_then(|f| f.title.clone())
+        .unwrap_or_else(|| game.title.clone());
+    let app_id = fetched
+        .as_ref()
+        .and_then(|f| f.steam_app_id)
+        .or(game.steam_app_id);
+    let art = match steamgriddb::find_game(http, key, app_id, &title).await {
+        Ok(Some(id)) => match steamgriddb::art(http, key, id).await {
+            Ok(art) => art,
+            Err(error) => {
+                tracing::warn!(game = %game.title, %error, "SteamGridDB artwork failed");
+                return fetched;
+            }
+        },
+        Ok(None) => return fetched,
+        Err(error) => {
+            tracing::warn!(game = %game.title, %error, "SteamGridDB lookup failed");
+            return fetched;
+        }
+    };
+    let cover = match art.cover_url {
+        Some(url) => download_image(http, &url).await,
+        None => None,
+    };
+    let banner = match art.banner_url {
+        Some(url) => download_image(http, &url).await,
+        None => None,
+    };
+    if cover.is_none() && banner.is_none() {
+        return fetched;
+    }
+    let mut fetched = fetched.unwrap_or_default();
+    if cover.is_some() {
+        fetched.cover = cover;
+    }
+    if banner.is_some() {
+        fetched.banner = banner;
+    }
+    Some(fetched)
 }
 
 /// Wikipedia (text, cover) and libretro (box art, screenshot).

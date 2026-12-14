@@ -78,7 +78,10 @@ impl TestApp {
                 auto_import: false,
                 settle_seconds: 0,
             },
-            metadata: MetadataConfig { enabled: false },
+            metadata: MetadataConfig {
+                enabled: false,
+                steamgriddb_api_key: None,
+            },
             manifest_layout: Layout {
                 chunk_size: 4,
                 pack_threshold: 0,

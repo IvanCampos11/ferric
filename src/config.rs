@@ -101,6 +101,10 @@ pub struct MetadataConfig {
     /// the Steam store when games are imported. This sends game titles to
     /// those services; turn it off for a fully offline server.
     pub enabled: bool,
+    /// SteamGridDB API key (free, https://www.steamgriddb.com/profile/preferences/api).
+    /// When set, covers and banners come from SteamGridDB first. Prefer the
+    /// `FERRIC_STEAMGRIDDB_API_KEY` environment variable over the file.
+    pub steamgriddb_api_key: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -334,7 +338,10 @@ impl Default for ScanConfig {
 
 impl Default for MetadataConfig {
     fn default() -> Self {
-        Self { enabled: true }
+        Self {
+            enabled: true,
+            steamgriddb_api_key: None,
+        }
     }
 }
 
@@ -371,6 +378,12 @@ impl Config {
     fn apply_env(&mut self) -> Result<(), ConfigError> {
         if let Ok(value) = std::env::var("FERRIC_DATA_DIR") {
             self.data_dir = value.into();
+        }
+        if let Ok(value) = std::env::var("FERRIC_STEAMGRIDDB_API_KEY") {
+            let value = value.trim().to_string();
+            if !value.is_empty() {
+                self.metadata.steamgriddb_api_key = Some(value);
+            }
         }
         if let Ok(value) = std::env::var("FERRIC_HOST") {
             self.server.host = value;
