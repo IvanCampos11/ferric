@@ -39,6 +39,8 @@ pub async fn libraries_page(
             games,
         });
     }
+    let default_keep = crate::library::cleanup::default_keep(&state.pool).await?;
+    let (cleanup, _) = crate::library::cleanup::plan_all(&state.pool).await?;
     let last_scan = state
         .last_scan
         .read()
@@ -51,6 +53,8 @@ pub async fn libraries_page(
             section: "libraries",
             user: &admin.0,
             libraries,
+            default_keep,
+            cleanup,
             scan_summary: last_scan.as_ref().map(|report| report.summary()),
             last_scan,
             auto_scan: state.config.scan.auto_import && state.config.scan.interval_minutes > 0,

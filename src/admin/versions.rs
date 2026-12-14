@@ -1,5 +1,5 @@
 //! A game's versions: importing, editing, making current, re-indexing,
-//! storage and removal.
+//! and storage. Removal is in `cleanup`.
 
 use rocket::form::Form;
 use rocket::{post, FromForm, State};
@@ -161,19 +161,5 @@ pub async fn retry_copy(state: &State<AppState>, _admin: AdminUser, id: &str) ->
     flash_success(
         game_url(&version.game_id, "versions"),
         format!("Copying \"{}\" into storage again…", version.name),
-    )
-}
-
-#[post("/admin/versions/<id>/delete")]
-pub async fn delete_version(state: &State<AppState>, _admin: AdminUser, id: &str) -> FormResult {
-    let version = library::get_version(&state.pool, id).await?;
-    library::delete_version(&state.pool, id).await?;
-    flash_success(
-        game_url(&version.game_id, "versions"),
-        format!(
-            "Removed \"{}\" from Ferric. Its files are untouched, and auto-import \
-             will skip the folder until you import it by hand.",
-            version.name
-        ),
     )
 }

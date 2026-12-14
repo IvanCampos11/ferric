@@ -5,6 +5,7 @@
 //! Ferric writes to library folders only when an admin uploads a version
 //! from the desktop client or deletes a game together with its files.
 
+pub mod cleanup;
 pub mod content;
 pub mod manifest;
 pub mod routes;
@@ -168,6 +169,8 @@ pub struct Game {
     pub updated_at: OffsetDateTime,
     #[serde(with = "time::serde::rfc3339::option")]
     pub archived_at: Option<OffsetDateTime>,
+    /// Versions kept per platform and channel (`None`: server default).
+    pub keep_versions: Option<i64>,
 }
 
 impl Game {
@@ -319,7 +322,7 @@ const GAME_COLUMNS: &str =
     "id, slug, title, title_is_custom, description, library_id, folder, developers, \
      publishers, genres, release_date, steam_app_id, title_id, pcgamingwiki_page, wikipedia_page, cover_image, \
      banner_image, save_locations_json, save_locations_custom, metadata_status, metadata_error, metadata_fetched_at, \
-     created_at, updated_at, archived_at";
+     created_at, updated_at, archived_at, keep_versions";
 const VERSION_COLUMNS: &str = "id, game_id, name, platform, channel, is_current, \
      promote_when_ready, launch_command, setup_command, manifest_status, manifest_error, \
      total_size, created_at, content_store, content_error, index_generation, reindexing, \
