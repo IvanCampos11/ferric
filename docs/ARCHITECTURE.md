@@ -73,7 +73,8 @@ Callers only see `Store`; they never name a backend.
    afterwards) in `src/metadata/`. Put the HTTP and parsing code in its own
    file, like `steam.rs`.
 2. Add it to `Pipeline::standard` in `metadata/provider.rs` in the order it
-   should be asked.
+   should be asked. A `Supplement` in the `artwork` list runs after everything
+   else and may replace covers and banners (`steamgriddb.rs`).
 3. A provider that needs a key reads it from config and stays out of the
    pipeline when the key is empty. Everything should still work without it.
 

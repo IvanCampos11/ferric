@@ -44,6 +44,10 @@ pub enum Capability {
     /// `POST /reports` for problem reports. Only listed when switched on in
     /// the server config (`[reports] enabled`, the default).
     ProblemReports,
+    /// No endpoints: `cover_url` and `banner_url` may hold SteamGridDB
+    /// community artwork. Only listed when metadata lookups are on and have a
+    /// SteamGridDB API key.
+    SteamgriddbArtwork,
 }
 
 /// Capabilities this server offers with `config`, in a stable order.
@@ -61,6 +65,9 @@ pub fn capabilities(config: &Config) -> Vec<Capability> {
     }
     if config.reports.enabled {
         list.push(Capability::ProblemReports);
+    }
+    if config.metadata.enabled && config.metadata.steamgriddb_key().is_some() {
+        list.push(Capability::SteamgriddbArtwork);
     }
     list
 }
@@ -119,6 +126,18 @@ mod tests {
     }
 
     #[test]
+    fn steamgriddb_needs_a_key_and_metadata() {
+        let listed =
+            |config: &Config| capabilities(config).contains(&Capability::SteamgriddbArtwork);
+        let mut config = Config::default();
+        assert!(!listed(&config));
+        config.metadata.steamgriddb_api_key = Some("key".into());
+        assert!(listed(&config));
+        config.metadata.enabled = false;
+        assert!(!listed(&config));
+    }
+
+    #[test]
     fn capability_names_are_stable() {
         let names = serde_json::to_value([
             Capability::Library,
@@ -129,6 +148,7 @@ mod tests {
             Capability::CloudSaves,
             Capability::SaveChunks,
             Capability::ProblemReports,
+            Capability::SteamgriddbArtwork,
         ])
         .unwrap();
         assert_eq!(
@@ -141,7 +161,8 @@ mod tests {
                 "uploads",
                 "cloud_saves",
                 "save_chunks",
-                "problem_reports"
+                "problem_reports",
+                "steamgriddb_artwork"
             ])
         );
     }

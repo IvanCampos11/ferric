@@ -1,6 +1,6 @@
 //! Automatic game metadata: descriptions, artwork and save locations.
 //!
-//! Sources (all free, no API keys):
+//! Sources (all free; only SteamGridDB needs an API key):
 //! * PCGamingWiki: finds the game, developers/genres/release date, the Steam
 //!   app id, a cover fallback, and save-game locations.
 //! * Steam store: description and artwork, when a Steam app id is known.
@@ -8,6 +8,8 @@
 //!   gaps PCGamingWiki and Steam leave for PC games.
 //! * libretro-thumbnails: console box art and screenshots, matched by the
 //!   ROM's file name.
+//! * SteamGridDB (optional, needs an API key): covers and banners for any
+//!   game, preferred over the others' when configured.
 //!
 //! The sources are pluggable: see [`provider`] for the traits and the order
 //! they run in.
@@ -15,11 +17,13 @@
 //! Lookups run on a background queue, one game at a time, with a pause
 //! between jobs to be polite to both services.
 
+pub mod config;
 pub mod libretro;
 pub mod pcgw;
 pub mod provider;
 mod sources;
 pub mod steam;
+pub mod steamgriddb;
 pub mod wikipedia;
 
 use std::sync::Arc;
@@ -107,7 +111,7 @@ pub async fn start(pool: SqlitePool, config: Arc<Config>, stores: Stores) -> Res
         });
     }
 
-    let pipeline = provider::Pipeline::standard();
+    let pipeline = provider::Pipeline::standard(&config.metadata);
     tokio::spawn(async move {
         while let Some(job) = receiver.recv().await {
             if let Err(error) = run(&http, &pipeline, &pool, &stores, &job).await {

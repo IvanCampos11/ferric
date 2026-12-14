@@ -22,6 +22,7 @@ mod save_chunks;
 mod save_history;
 mod saves;
 mod scan;
+mod steamgriddb;
 mod storage;
 mod storage_admin;
 mod trash;
@@ -291,7 +292,10 @@ fn test_config(data: &Path, library: &Path) -> Config {
             auto_import: false,
             settle_seconds: 0,
         },
-        metadata: MetadataConfig { enabled: false },
+        metadata: MetadataConfig {
+            enabled: false,
+            ..Default::default()
+        },
         manifest_layout: Layout {
             chunk_size: 4,
             pack_threshold: 0,
