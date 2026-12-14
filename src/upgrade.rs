@@ -259,6 +259,39 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn console_platforms_are_accepted_after_migrating() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = config(dir.path());
+        let pool = open_as(&config, "1.0.0").await.unwrap();
+        let sql: String = sqlx::query_scalar(
+            "SELECT sql FROM sqlite_schema WHERE type = 'table' AND name = 'game_versions'",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert!(!sql.contains("CHECK (platform IN"));
+        let game = crate::library::insert_game(&pool, "main", "Demo", "Demo", false, None, None)
+            .await
+            .unwrap();
+        // Every pooled connection sees the new schema, not just a fresh one.
+        for _ in 0..3 {
+            sqlx::query(
+                "INSERT INTO game_versions (id, game_id, name, platform, launch_command, created_at)
+                 VALUES (?, ?, ?, 'gamecube', 'game.iso', '2026-01-01T00:00:00Z')",
+            )
+            .bind(crate::util::new_id("ver"))
+            .bind(&game.id)
+            .bind(crate::util::new_id("name"))
+            .execute(&pool)
+            .await
+            .unwrap();
+        }
+        pool.close().await;
+        // Reopening doesn't try again (and still works).
+        open_as(&config, "1.0.0").await.unwrap().close().await;
+    }
+
+    #[tokio::test]
     async fn fresh_install_records_version_without_backup() {
         let dir = tempfile::tempdir().unwrap();
         let config = config(dir.path());

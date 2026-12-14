@@ -31,17 +31,69 @@ pub enum Platform {
     Windows,
     Linux,
     Macos,
+    // Consoles: played through an emulator on the client.
+    Switch,
+    Gamecube,
+    Wii,
+    Nes,
+    Snes,
+    N64,
+    Gb,
+    Gbc,
+    Gba,
+    Nds,
+    Genesis,
+    Ps1,
+    Ps2,
+    Psp,
 }
 
 impl Platform {
-    pub const ALL: [Platform; 3] = [Platform::Windows, Platform::Linux, Platform::Macos];
+    pub const ALL: [Platform; 17] = [
+        Platform::Windows,
+        Platform::Linux,
+        Platform::Macos,
+        Platform::Switch,
+        Platform::Gamecube,
+        Platform::Wii,
+        Platform::Nes,
+        Platform::Snes,
+        Platform::N64,
+        Platform::Gb,
+        Platform::Gbc,
+        Platform::Gba,
+        Platform::Nds,
+        Platform::Genesis,
+        Platform::Ps1,
+        Platform::Ps2,
+        Platform::Psp,
+    ];
 
     pub fn as_str(self) -> &'static str {
         match self {
             Platform::Windows => "windows",
             Platform::Linux => "linux",
             Platform::Macos => "macos",
+            Platform::Switch => "switch",
+            Platform::Gamecube => "gamecube",
+            Platform::Wii => "wii",
+            Platform::Nes => "nes",
+            Platform::Snes => "snes",
+            Platform::N64 => "n64",
+            Platform::Gb => "gb",
+            Platform::Gbc => "gbc",
+            Platform::Gba => "gba",
+            Platform::Nds => "nds",
+            Platform::Genesis => "genesis",
+            Platform::Ps1 => "ps1",
+            Platform::Ps2 => "ps2",
+            Platform::Psp => "psp",
         }
+    }
+
+    /// Consoles, played through an emulator rather than run directly.
+    pub fn is_emulated(self) -> bool {
+        !matches!(self, Platform::Windows | Platform::Linux | Platform::Macos)
     }
 
     pub fn parse(value: &str) -> Option<Self> {
@@ -95,6 +147,8 @@ pub struct Game {
     pub genres: Option<String>,
     pub release_date: Option<String>,
     pub steam_app_id: Option<i64>,
+    /// Console ID (Switch title ID, GameCube/Wii game ID, PSP disc ID...).
+    pub title_id: Option<String>,
     pub pcgamingwiki_page: Option<String>,
     pub cover_image: Option<String>,
     pub banner_image: Option<String>,
@@ -260,7 +314,7 @@ impl ImageKind {
 
 const GAME_COLUMNS: &str =
     "id, slug, title, title_is_custom, description, library_id, folder, developers, \
-     publishers, genres, release_date, steam_app_id, pcgamingwiki_page, cover_image, \
+     publishers, genres, release_date, steam_app_id, title_id, pcgamingwiki_page, cover_image, \
      banner_image, save_locations_json, save_locations_custom, metadata_status, metadata_error, metadata_fetched_at, \
      created_at, updated_at, archived_at";
 const VERSION_COLUMNS: &str = "id, game_id, name, platform, channel, is_current, \
@@ -380,7 +434,8 @@ pub async fn import_game(
     )?;
     let title_is_custom = game_spec.title.is_some() || title != folder;
     let pcgamingwiki_page = clean_text(game_spec.pcgamingwiki.as_deref(), 200, "pcgamingwiki")?;
-    insert_game(
+    let title_id = clean_title_id(game_spec.title_id.as_deref())?;
+    let game = insert_game(
         pool,
         library_id,
         folder,
@@ -389,7 +444,12 @@ pub async fn import_game(
         pcgamingwiki_page,
         game_spec.steam_app_id.map(i64::from),
     )
-    .await
+    .await?;
+    if title_id.is_none() {
+        return Ok(game);
+    }
+    set_title_id(pool, &game.id, title_id.as_deref()).await?;
+    get_game(pool, &game.id).await
 }
 
 /// Record a game (no folder checks: uploaded games have no folder).
@@ -510,6 +570,31 @@ pub async fn set_metadata_hints(
         .execute(pool)
         .await?;
     Ok(())
+}
+
+/// Set (or clear, with `None` / blank) a game's console ID.
+pub async fn set_title_id(pool: &SqlitePool, id: &str, title_id: Option<&str>) -> Result<()> {
+    let title_id = clean_title_id(title_id)?;
+    sqlx::query("UPDATE games SET title_id = ? WHERE id = ?")
+        .bind(title_id)
+        .bind(id)
+        .execute(pool)
+        .await?;
+    Ok(())
+}
+
+/// Console IDs are short codes: letters, digits and dashes (`0100F2C0115B6000`,
+/// `GALE01`, `ULUS-10041`). Stored upper-case.
+pub fn clean_title_id(value: Option<&str>) -> Result<Option<String>> {
+    let Some(value) = value.map(str::trim).filter(|v| !v.is_empty()) else {
+        return Ok(None);
+    };
+    if value.len() > 32 || !value.chars().all(|c| c.is_ascii_alphanumeric() || c == '-') {
+        return Err(Error::bad_request(
+            "Title ID may only contain letters, digits and dashes (at most 32)",
+        ));
+    }
+    Ok(Some(value.to_ascii_uppercase()))
 }
 
 pub async fn set_metadata_status(
@@ -1405,5 +1490,20 @@ mod tests {
     fn platform_parse() {
         assert_eq!(Platform::parse("Linux"), Some(Platform::Linux));
         assert_eq!(Platform::parse("amiga"), None);
+        assert_eq!(Platform::parse("GameCube"), Some(Platform::Gamecube));
+        assert!(Platform::Switch.is_emulated() && !Platform::Linux.is_emulated());
+        for p in Platform::ALL {
+            assert_eq!(Platform::parse(p.as_str()), Some(p));
+        }
+    }
+
+    #[test]
+    fn title_ids_are_cleaned() {
+        assert_eq!(
+            clean_title_id(Some(" gale01 ")).unwrap().as_deref(),
+            Some("GALE01")
+        );
+        assert_eq!(clean_title_id(Some("")).unwrap(), None);
+        assert!(clean_title_id(Some("../x")).is_err());
     }
 }

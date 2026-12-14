@@ -2,7 +2,10 @@
 //!
 //! `<Game>/<Version>/ferric.version.toml`:
 //! ```toml
-//! platform = "linux"            # windows | linux | macos
+//! platform = "linux"            # windows | linux | macos, or a console:
+//!                               # switch | gamecube | wii | nes | snes | n64 | gb | gbc
+//!                               # | gba | nds | genesis | ps1 | ps2 | psp
+//! # For consoles, `launch` is the ROM / disc image file the emulator opens.
 //! launch = "bin/game.x86_64"    # relative to the version folder
 //! setup = "redist/setup.sh"     # optional, run once after install
 //! channel = "stable"            # optional: stable | beta
@@ -14,6 +17,7 @@
 //! title = "Celeste"
 //! pcgamingwiki = "Celeste"      # exact PCGamingWiki page, for metadata
 //! steam_app_id = 504230
+//! title_id = "GALE01"           # consoles: title / game / disc ID, used to find saves
 //! ```
 
 use std::path::Path;
@@ -45,6 +49,7 @@ pub struct GameSpec {
     pub title: Option<String>,
     pub pcgamingwiki: Option<String>,
     pub steam_app_id: Option<u32>,
+    pub title_id: Option<String>,
 }
 
 fn default_true() -> bool {
