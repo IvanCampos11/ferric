@@ -1,3 +1,4 @@
+use sqlx::AssertSqlSafe;
 use std::path::Path;
 use std::str::FromStr;
 use std::time::Duration;
@@ -88,7 +89,7 @@ async fn relax_platform_check(pool: &SqlitePool) -> Result<()> {
         .await?;
         // A PRAGMA value can't be a bound parameter; `version` is an integer.
         let bump = format!("PRAGMA schema_version = {}", version + 1);
-        sqlx::query(&bump).execute(&mut *conn).await?;
+        sqlx::query(AssertSqlSafe(bump)).execute(&mut *conn).await?;
         sqlx::query("PRAGMA writable_schema = OFF")
             .execute(&mut *conn)
             .await?;

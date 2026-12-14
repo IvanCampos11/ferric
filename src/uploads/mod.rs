@@ -14,6 +14,7 @@
 
 pub mod api;
 
+use sqlx::AssertSqlSafe;
 use std::collections::HashSet;
 use std::path::Path;
 
@@ -377,13 +378,13 @@ pub async fn create(
         serde_json::to_string(&manifest).map_err(|error| Error::Internal(error.to_string()))?;
     let timestamp = now();
     let mut tx = pool.begin().await?;
-    let upload = sqlx::query_as::<_, Upload>(&format!(
+    let upload = sqlx::query_as::<_, Upload>(AssertSqlSafe(format!(
         "INSERT INTO uploads (id, user_id, client_id, library_id, game_id, game_folder,
              game_title, version_name, platform, channel, launch_command, setup_command,
              make_current, store, total_size, file_count, created_at, updated_at, manifest_json)
          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
          RETURNING {UPLOAD_COLUMNS}"
-    ))
+    )))
     .bind(new_id("upl"))
     .bind(&user.id)
     .bind(client_id)
@@ -433,9 +434,9 @@ pub async fn create(
 // -------------------------------------------------------------- reading
 
 pub async fn get(pool: &SqlitePool, id: &str) -> Result<Upload> {
-    sqlx::query_as(&format!(
+    sqlx::query_as(AssertSqlSafe(format!(
         "SELECT {UPLOAD_COLUMNS} FROM uploads WHERE id = ?"
-    ))
+    )))
     .bind(id)
     .fetch_optional(pool)
     .await?

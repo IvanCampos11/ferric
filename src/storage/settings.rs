@@ -1,6 +1,7 @@
 //! Storage choices made on the admin page: S3 stores kept in the database,
 //! and which store each kind of data goes to. Both override ferric.toml.
 
+use sqlx::AssertSqlSafe;
 use std::collections::HashMap;
 
 use sqlx::{FromRow, SqlitePool};
@@ -76,17 +77,17 @@ impl Backend {
 }
 
 pub async fn list_backends(pool: &SqlitePool) -> Result<Vec<Backend>> {
-    Ok(sqlx::query_as(&format!(
+    Ok(sqlx::query_as(AssertSqlSafe(format!(
         "SELECT {COLUMNS} FROM storage_backends ORDER BY id"
-    ))
+    )))
     .fetch_all(pool)
     .await?)
 }
 
 pub async fn get_backend(pool: &SqlitePool, id: &str) -> Result<Backend> {
-    sqlx::query_as(&format!(
+    sqlx::query_as(AssertSqlSafe(format!(
         "SELECT {COLUMNS} FROM storage_backends WHERE id = ?"
-    ))
+    )))
     .bind(id)
     .fetch_optional(pool)
     .await?
