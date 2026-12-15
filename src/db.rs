@@ -1,3 +1,4 @@
+use sqlx::AssertSqlSafe;
 use std::path::Path;
 use std::str::FromStr;
 use std::time::Duration;
@@ -45,7 +46,75 @@ pub(crate) async fn migrate(pool: &SqlitePool) -> Result<()> {
     MIGRATOR
         .run(pool)
         .await
-        .map_err(|error| Error::Internal(format!("database migration failed: {error}")))
+        .map_err(|error| Error::Internal(format!("database migration failed: {error}")))?;
+    relax_platform_check(pool).await
+}
+
+/// The first schema only allowed `windows`, `linux` and `macos` as a version's
+/// platform. Console platforms (emulated games) are validated by the app
+/// instead (`library::Platform`), so the CHECK is dropped from the table
+/// definition.
+///
+/// SQLite can't alter a CHECK, and rebuilding the table would cascade-delete
+/// every row that references a version. Removing a CHECK doesn't change how
+/// rows are stored, so this uses SQLite's documented `writable_schema`
+/// procedure: edit the stored `CREATE TABLE` text and bump `schema_version`,
+/// which makes every other connection reload the schema. The connection that
+/// did the edit is closed rather than returned to the pool.
+async fn relax_platform_check(pool: &SqlitePool) -> Result<()> {
+    const CHECK: &str = "CHECK (platform IN ('windows', 'linux', 'macos'))";
+    let sql: Option<String> = sqlx::query_scalar(
+        "SELECT sql FROM sqlite_schema WHERE type = 'table' AND name = 'game_versions'",
+    )
+    .fetch_optional(pool)
+    .await?;
+    let Some(sql) = sql.filter(|sql| sql.contains(CHECK)) else {
+        return Ok(());
+    };
+    let relaxed = sql.replacen(CHECK, "", 1);
+    let mut conn = pool.acquire().await?;
+    let version: i64 = sqlx::query_scalar("PRAGMA schema_version")
+        .fetch_one(&mut *conn)
+        .await?;
+    let result = async {
+        sqlx::query("BEGIN IMMEDIATE").execute(&mut *conn).await?;
+        sqlx::query("PRAGMA writable_schema = ON")
+            .execute(&mut *conn)
+            .await?;
+        sqlx::query(
+            "UPDATE sqlite_schema SET sql = ? WHERE type = 'table' AND name = 'game_versions'",
+        )
+        .bind(&relaxed)
+        .execute(&mut *conn)
+        .await?;
+        // A PRAGMA value can't be a bound parameter; `version` is an integer.
+        let bump = format!("PRAGMA schema_version = {}", version + 1);
+        sqlx::query(AssertSqlSafe(bump)).execute(&mut *conn).await?;
+        sqlx::query("PRAGMA writable_schema = OFF")
+            .execute(&mut *conn)
+            .await?;
+        sqlx::query("COMMIT").execute(&mut *conn).await?;
+        Ok::<_, sqlx::Error>(())
+    }
+    .await;
+    if let Err(error) = result {
+        let _ = sqlx::query("ROLLBACK").execute(&mut *conn).await;
+        return Err(Error::Internal(format!(
+            "could not allow console platforms in the database: {error}"
+        )));
+    }
+    use sqlx::Connection;
+    let _ = conn.detach().close().await;
+    let ok: String = sqlx::query_scalar("PRAGMA quick_check")
+        .fetch_one(pool)
+        .await?;
+    if ok != "ok" {
+        return Err(Error::Internal(format!(
+            "database check after schema change: {ok}"
+        )));
+    }
+    tracing::info!("database now accepts console platforms for game versions");
+    Ok(())
 }
 
 /// Whether this binary has migrations that aren't in `applied` yet.

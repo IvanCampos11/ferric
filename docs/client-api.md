@@ -475,9 +475,12 @@ POST /uploads
 ```
 
 * Set exactly one of `game_id` (add a version to that game) or
-  `new_game: { "folder": "Celeste", "title": "Celeste", "library_id": "main" }`.
+  `new_game: { "folder": "MyGame", "title": "My Game", "library_id": "main" }`.
   `title` is optional (metadata lookups fill it in), and `library_id` is only
   needed when `targets` lists more than one library.
+* `title_id` (optional, top level): a console game's title ID / game ID
+  (letters, digits and `-`, up to 32), saved on the game when the upload
+  finishes. Emulator clients use it to find save files.
 * `version.name` (like `new_game.folder`) must be a plain folder name that
   doesn't start with `.`. `channel` defaults to `stable`, `make_current` to
   `true`, `setup` is optional; `launch` and `setup` follow the same rules as

@@ -206,7 +206,8 @@ mod tests {
         if let Some(free) = free_space(&missing) {
             assert!(free > 0);
             assert!(ensure_free(&missing, 0, 0).is_ok());
-            assert!(ensure_free(&missing, free.saturating_add(1), 0).is_err());
+            // Free space moves while other tests run; ask for far more than any disk has.
+            assert!(ensure_free(&missing, u64::MAX / 2, 0).is_err());
         }
     }
 

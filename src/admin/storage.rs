@@ -50,7 +50,7 @@ struct LibraryChoice {
     storage: Option<String>,
 }
 
-async fn usage(pool: &sqlx::SqlitePool, sql: &str) -> Result<HashMap<String, (i64, i64)>> {
+async fn usage(pool: &sqlx::SqlitePool, sql: &'static str) -> Result<HashMap<String, (i64, i64)>> {
     Ok(sqlx::query_as::<_, (String, i64, i64)>(sql)
         .fetch_all(pool)
         .await?

@@ -58,7 +58,7 @@ struct TopGame {
     players: i64,
 }
 
-async fn scalar(pool: &SqlitePool, sql: &str) -> Result<i64> {
+async fn scalar(pool: &SqlitePool, sql: &'static str) -> Result<i64> {
     Ok(sqlx::query_scalar(sql).fetch_one(pool).await?)
 }
 

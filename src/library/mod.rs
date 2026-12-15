@@ -12,6 +12,7 @@ pub mod scan;
 pub mod spec;
 pub mod worker;
 
+use sqlx::AssertSqlSafe;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
@@ -31,17 +32,69 @@ pub enum Platform {
     Windows,
     Linux,
     Macos,
+    // Consoles: played through an emulator on the client.
+    Switch,
+    Gamecube,
+    Wii,
+    Nes,
+    Snes,
+    N64,
+    Gb,
+    Gbc,
+    Gba,
+    Nds,
+    Genesis,
+    Ps1,
+    Ps2,
+    Psp,
 }
 
 impl Platform {
-    pub const ALL: [Platform; 3] = [Platform::Windows, Platform::Linux, Platform::Macos];
+    pub const ALL: [Platform; 17] = [
+        Platform::Windows,
+        Platform::Linux,
+        Platform::Macos,
+        Platform::Switch,
+        Platform::Gamecube,
+        Platform::Wii,
+        Platform::Nes,
+        Platform::Snes,
+        Platform::N64,
+        Platform::Gb,
+        Platform::Gbc,
+        Platform::Gba,
+        Platform::Nds,
+        Platform::Genesis,
+        Platform::Ps1,
+        Platform::Ps2,
+        Platform::Psp,
+    ];
 
     pub fn as_str(self) -> &'static str {
         match self {
             Platform::Windows => "windows",
             Platform::Linux => "linux",
             Platform::Macos => "macos",
+            Platform::Switch => "switch",
+            Platform::Gamecube => "gamecube",
+            Platform::Wii => "wii",
+            Platform::Nes => "nes",
+            Platform::Snes => "snes",
+            Platform::N64 => "n64",
+            Platform::Gb => "gb",
+            Platform::Gbc => "gbc",
+            Platform::Gba => "gba",
+            Platform::Nds => "nds",
+            Platform::Genesis => "genesis",
+            Platform::Ps1 => "ps1",
+            Platform::Ps2 => "ps2",
+            Platform::Psp => "psp",
         }
+    }
+
+    /// Consoles, played through an emulator rather than run directly.
+    pub fn is_emulated(self) -> bool {
+        !matches!(self, Platform::Windows | Platform::Linux | Platform::Macos)
     }
 
     pub fn parse(value: &str) -> Option<Self> {
@@ -95,7 +148,11 @@ pub struct Game {
     pub genres: Option<String>,
     pub release_date: Option<String>,
     pub steam_app_id: Option<i64>,
+    /// Console ID (Switch title ID, GameCube/Wii game ID, PSP disc ID...).
+    pub title_id: Option<String>,
     pub pcgamingwiki_page: Option<String>,
+    /// Wikipedia article used for metadata (console games, PC gaps).
+    pub wikipedia_page: Option<String>,
     pub cover_image: Option<String>,
     pub banner_image: Option<String>,
     pub save_locations_json: Option<String>,
@@ -260,7 +317,7 @@ impl ImageKind {
 
 const GAME_COLUMNS: &str =
     "id, slug, title, title_is_custom, description, library_id, folder, developers, \
-     publishers, genres, release_date, steam_app_id, pcgamingwiki_page, cover_image, \
+     publishers, genres, release_date, steam_app_id, title_id, pcgamingwiki_page, wikipedia_page, cover_image, \
      banner_image, save_locations_json, save_locations_custom, metadata_status, metadata_error, metadata_fetched_at, \
      created_at, updated_at, archived_at";
 const VERSION_COLUMNS: &str = "id, game_id, name, platform, channel, is_current, \
@@ -301,7 +358,7 @@ pub fn version_dir(config: &Config, game: &Game, version_name: &str) -> Result<P
 // ---------------------------------------------------------------- games
 
 pub async fn list_games(pool: &SqlitePool, include_archived: bool) -> Result<Vec<GameListItem>> {
-    Ok(sqlx::query_as(&format!(
+    Ok(sqlx::query_as(AssertSqlSafe(format!(
         "SELECT {},
             (SELECT GROUP_CONCAT(DISTINCT v.platform) FROM game_versions v
              WHERE v.game_id = g.id AND v.manifest_status = 'ready' AND v.damaged = 0) AS platforms
@@ -309,26 +366,30 @@ pub async fn list_games(pool: &SqlitePool, include_archived: bool) -> Result<Vec
          WHERE ? OR g.archived_at IS NULL
          ORDER BY g.title COLLATE NOCASE",
         prefixed(GAME_COLUMNS, "g")
-    ))
+    )))
     .bind(include_archived)
     .fetch_all(pool)
     .await?)
 }
 
 pub async fn get_game(pool: &SqlitePool, id: &str) -> Result<Game> {
-    sqlx::query_as(&format!("SELECT {GAME_COLUMNS} FROM games WHERE id = ?"))
-        .bind(id)
-        .fetch_optional(pool)
-        .await?
-        .ok_or(Error::NotFound)
+    sqlx::query_as(AssertSqlSafe(format!(
+        "SELECT {GAME_COLUMNS} FROM games WHERE id = ?"
+    )))
+    .bind(id)
+    .fetch_optional(pool)
+    .await?
+    .ok_or(Error::NotFound)
 }
 
 pub async fn get_game_by_slug(pool: &SqlitePool, slug: &str) -> Result<Game> {
-    sqlx::query_as(&format!("SELECT {GAME_COLUMNS} FROM games WHERE slug = ?"))
-        .bind(slug)
-        .fetch_optional(pool)
-        .await?
-        .ok_or(Error::NotFound)
+    sqlx::query_as(AssertSqlSafe(format!(
+        "SELECT {GAME_COLUMNS} FROM games WHERE slug = ?"
+    )))
+    .bind(slug)
+    .fetch_optional(pool)
+    .await?
+    .ok_or(Error::NotFound)
 }
 
 fn clean_title(title: &str) -> Result<String> {
@@ -380,7 +441,8 @@ pub async fn import_game(
     )?;
     let title_is_custom = game_spec.title.is_some() || title != folder;
     let pcgamingwiki_page = clean_text(game_spec.pcgamingwiki.as_deref(), 200, "pcgamingwiki")?;
-    insert_game(
+    let title_id = clean_title_id(game_spec.title_id.as_deref())?;
+    let game = insert_game(
         pool,
         library_id,
         folder,
@@ -389,7 +451,12 @@ pub async fn import_game(
         pcgamingwiki_page,
         game_spec.steam_app_id.map(i64::from),
     )
-    .await
+    .await?;
+    if title_id.is_none() {
+        return Ok(game);
+    }
+    set_title_id(pool, &game.id, title_id.as_deref()).await?;
+    get_game(pool, &game.id).await
 }
 
 /// Record a game (no folder checks: uploaded games have no folder).
@@ -410,11 +477,11 @@ pub async fn insert_game(
     // Try the clean slug first, then one with a random suffix.
     for slug in [base_slug.clone(), format!("{base_slug}-{}", short_suffix())] {
         let timestamp = now();
-        let result = sqlx::query_as::<_, Game>(&format!(
+        let result = sqlx::query_as::<_, Game>(AssertSqlSafe(format!(
             "INSERT INTO games (id, slug, title, title_is_custom, library_id, folder,
                                 pcgamingwiki_page, steam_app_id, created_at, updated_at)
              VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING {GAME_COLUMNS}"
-        ))
+        )))
         .bind(new_id("game"))
         .bind(&slug)
         .bind(&title)
@@ -498,18 +565,47 @@ pub async fn set_metadata_hints(
     pool: &SqlitePool,
     id: &str,
     pcgamingwiki_page: Option<&str>,
+    wikipedia_page: Option<&str>,
     steam_app_id: Option<i64>,
 ) -> Result<()> {
     if steam_app_id.is_some_and(|app_id| app_id <= 0) {
         return Err(Error::bad_request("Steam app ID must be a positive number"));
     }
-    sqlx::query("UPDATE games SET pcgamingwiki_page = ?, steam_app_id = ? WHERE id = ?")
-        .bind(clean_text(pcgamingwiki_page, 200, "PCGamingWiki page")?)
-        .bind(steam_app_id)
+    sqlx::query(
+        "UPDATE games SET pcgamingwiki_page = ?, wikipedia_page = ?, steam_app_id = ? WHERE id = ?",
+    )
+    .bind(clean_text(pcgamingwiki_page, 200, "PCGamingWiki page")?)
+    .bind(clean_text(wikipedia_page, 200, "Wikipedia page")?)
+    .bind(steam_app_id)
+    .bind(id)
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
+/// Set (or clear, with `None` / blank) a game's console ID.
+pub async fn set_title_id(pool: &SqlitePool, id: &str, title_id: Option<&str>) -> Result<()> {
+    let title_id = clean_title_id(title_id)?;
+    sqlx::query("UPDATE games SET title_id = ? WHERE id = ?")
+        .bind(title_id)
         .bind(id)
         .execute(pool)
         .await?;
     Ok(())
+}
+
+/// Console IDs are short codes: letters, digits and dashes (`0100F2C0115B6000`,
+/// `GALE01`, `ULUS-10041`). Stored upper-case.
+pub fn clean_title_id(value: Option<&str>) -> Result<Option<String>> {
+    let Some(value) = value.map(str::trim).filter(|v| !v.is_empty()) else {
+        return Ok(None);
+    };
+    if value.len() > 32 || !value.chars().all(|c| c.is_ascii_alphanumeric() || c == '-') {
+        return Err(Error::bad_request(
+            "Title ID may only contain letters, digits and dashes (at most 32)",
+        ));
+    }
+    Ok(Some(value.to_ascii_uppercase()))
 }
 
 pub async fn set_metadata_status(
@@ -543,17 +639,18 @@ pub async fn set_game_image(
     asset: Option<&str>,
 ) -> Result<()> {
     let column = kind.column();
-    let previous: Option<Option<String>> =
-        sqlx::query_scalar(&format!("SELECT {column} FROM games WHERE id = ?"))
-            .bind(id)
-            .fetch_optional(pool)
-            .await?;
+    let previous: Option<Option<String>> = sqlx::query_scalar(AssertSqlSafe(format!(
+        "SELECT {column} FROM games WHERE id = ?"
+    )))
+    .bind(id)
+    .fetch_optional(pool)
+    .await?;
     let Some(previous) = previous else {
         return Err(Error::NotFound);
     };
-    sqlx::query(&format!(
+    sqlx::query(AssertSqlSafe(format!(
         "UPDATE games SET {column} = ?, updated_at = ? WHERE id = ?"
-    ))
+    )))
     .bind(asset)
     .bind(now())
     .bind(id)
@@ -581,19 +678,19 @@ pub async fn set_game_archived(pool: &SqlitePool, id: &str, archived: bool) -> R
 // ------------------------------------------------------------- versions
 
 pub async fn list_versions(pool: &SqlitePool, game_id: &str) -> Result<Vec<Version>> {
-    Ok(sqlx::query_as(&format!(
+    Ok(sqlx::query_as(AssertSqlSafe(format!(
         "SELECT {VERSION_COLUMNS} FROM game_versions WHERE game_id = ?
          ORDER BY created_at DESC, name DESC"
-    ))
+    )))
     .bind(game_id)
     .fetch_all(pool)
     .await?)
 }
 
 pub async fn get_version(pool: &SqlitePool, id: &str) -> Result<Version> {
-    sqlx::query_as(&format!(
+    sqlx::query_as(AssertSqlSafe(format!(
         "SELECT {VERSION_COLUMNS} FROM game_versions WHERE id = ?"
-    ))
+    )))
     .bind(id)
     .fetch_optional(pool)
     .await?
@@ -665,11 +762,11 @@ pub async fn insert_version(
     let launch_command = validate_command(input.launch_command)?;
     let setup_command = clean_setup(input.setup_command)?;
 
-    let result = sqlx::query_as::<_, Version>(&format!(
+    let result = sqlx::query_as::<_, Version>(AssertSqlSafe(format!(
         "INSERT INTO game_versions (id, game_id, name, platform, channel, promote_when_ready,
                                     launch_command, setup_command, created_at)
          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING {VERSION_COLUMNS}"
-    ))
+    )))
     .bind(new_id("ver"))
     .bind(&game.id)
     .bind(input.name)
@@ -1184,7 +1281,7 @@ pub async fn load_manifest(
 ) -> Result<Arc<manifest::Manifest>> {
     const READY: &str = "FROM version_manifests m JOIN game_versions v ON v.id = m.version_id
          WHERE m.version_id = ? AND v.manifest_status = 'ready'";
-    let build: String = sqlx::query_scalar(&format!("SELECT m.build {READY}"))
+    let build: String = sqlx::query_scalar(AssertSqlSafe(format!("SELECT m.build {READY}")))
         .bind(version_id)
         .fetch_optional(pool)
         .await?
@@ -1196,7 +1293,7 @@ pub async fn load_manifest(
     // Read the build id again with the JSON, so the pair is consistent even
     // if the version was re-indexed in between.
     let (build, json): (String, String) =
-        sqlx::query_as(&format!("SELECT m.build, m.json {READY}"))
+        sqlx::query_as(AssertSqlSafe(format!("SELECT m.build, m.json {READY}")))
             .bind(version_id)
             .fetch_optional(pool)
             .await?
@@ -1405,5 +1502,20 @@ mod tests {
     fn platform_parse() {
         assert_eq!(Platform::parse("Linux"), Some(Platform::Linux));
         assert_eq!(Platform::parse("amiga"), None);
+        assert_eq!(Platform::parse("GameCube"), Some(Platform::Gamecube));
+        assert!(Platform::Switch.is_emulated() && !Platform::Linux.is_emulated());
+        for p in Platform::ALL {
+            assert_eq!(Platform::parse(p.as_str()), Some(p));
+        }
+    }
+
+    #[test]
+    fn title_ids_are_cleaned() {
+        assert_eq!(
+            clean_title_id(Some(" gale01 ")).unwrap().as_deref(),
+            Some("GALE01")
+        );
+        assert_eq!(clean_title_id(Some("")).unwrap(), None);
+        assert!(clean_title_id(Some("../x")).is_err());
     }
 }

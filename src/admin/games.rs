@@ -291,7 +291,9 @@ pub async fn update_game(
 #[derive(FromForm)]
 pub struct MetadataForm {
     pcgamingwiki_page: Option<String>,
+    wikipedia_page: Option<String>,
     steam_app_id: Option<String>,
+    title_id: Option<String>,
 }
 
 /// Save lookup hints and re-fetch, replacing existing metadata and artwork.
@@ -316,10 +318,14 @@ pub async fn fetch_metadata(
         &state.pool,
         id,
         form.pcgamingwiki_page.as_deref(),
+        form.wikipedia_page.as_deref(),
         steam_app_id,
     )
     .await
     {
+        return flash_error(back, error);
+    }
+    if let Err(error) = library::set_title_id(&state.pool, id, form.title_id.as_deref()).await {
         return flash_error(back, error);
     }
     if !state.metadata.is_enabled() {

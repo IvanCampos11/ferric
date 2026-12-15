@@ -154,8 +154,12 @@
       <div class="two-col">
         <label>PCGamingWiki page <span class="hint">Blank: search by title</span>
           <input name="pcgamingwiki_page" value="{{ game.pcgamingwiki_page | default(value='') }}" maxlength="200" placeholder="{{ game.title }}"></label>
+        <label>Wikipedia page <span class="hint">Blank: search (console games, and gaps PC sources leave)</span>
+          <input name="wikipedia_page" value="{{ game.wikipedia_page | default(value='') }}" maxlength="200" placeholder="{{ game.title }}"></label>
         <label>Steam app ID <span class="hint">Optional; the number in the store page's address</span>
           <input name="steam_app_id" value="{{ game.steam_app_id | default(value='') }}" inputmode="numeric" pattern="[0-9]*"></label>
+        <label>Title ID <span class="hint">Consoles only: Switch title ID, GameCube/Wii game ID (e.g. GALE01), PSP disc ID. Lets the desktop app find emulator saves.</span>
+          <input name="title_id" value="{{ game.title_id | default(value='') }}" maxlength="32" pattern="[A-Za-z0-9-]*" spellcheck="false"></label>
       </div>
     </div>
     <div class="form-actions">
