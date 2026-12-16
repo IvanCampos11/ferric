@@ -191,6 +191,41 @@ nothing in it has changed for `scan.settle_seconds` (2 minutes), and shows
 it as "still being copied" meanwhile. If a file changes while it's being
 indexed anyway, indexing fails with a clear message and is retried.
 
+### ROMs and disc images
+
+Console games kept as single files don't need a folder each. Put them
+directly in the library, or in a sub-folder named after the console:
+
+```
+/srv/games/
+├── Sky Pilot (USA).sfc          <- a SNES game (from the extension)
+├── snes/
+│   └── Moss Garden (Europe).smc
+└── ps1/
+    ├── Tide Runner (USA).cue    <- imported with its .bin tracks
+    └── Tide Runner (USA).bin
+```
+
+Each file becomes a game with one version: the title is the file name
+without `(region)` and `[tag]` groups, the launch command is the file, and
+clients download only that file and its companions (the tracks a `.cue` or
+`.gdi` lists, the discs an `.m3u` lists). Scans import them automatically,
+once they've stopped changing, and queue the metadata lookup.
+
+The console comes from the folder's name (`switch`, `gamecube`, `wii`,
+`nes`, `snes`, `n64`, `gb`, `gbc`, `gba`, `nds`, `genesis`, `ps1`, `ps2`,
+`psp`, and common variants like `Super Nintendo`, `psx` or `Mega Drive`),
+or from the extension: `.nsp` `.xci` `.nsz` `.xcz` `.gcm` `.wbfs` `.wad`
+`.nes` `.sfc` `.smc` `.z64` `.n64` `.v64` `.gb` `.gbc` `.gba` `.nds` `.md`
+`.gen` `.smd` `.pbp` `.cso`. Extensions several consoles use (`.iso`,
+`.cue`, `.chd`, `.gdi`, `.m3u`, `.rvz`, `.ciso`) are only imported from a
+console folder; elsewhere they're listed under **Admin → Libraries** to
+import with a console chosen by hand. The library folder's own name counts
+too, so a library at `/srv/roms/gba` needs no sub-folder.
+
+Deleting such a game with its files deletes only that file and its
+companions.
+
 ### Metadata
 
 When a game is imported, Ferric looks it up on PCGamingWiki and, if a Steam app

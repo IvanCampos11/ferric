@@ -7,6 +7,8 @@
 
 pub mod cleanup;
 pub mod content;
+pub mod loose;
+pub mod loose_import;
 pub mod manifest;
 pub mod routes;
 pub mod scan;
@@ -171,6 +173,10 @@ pub struct Game {
     pub archived_at: Option<OffsetDateTime>,
     /// Versions kept per platform and channel (`None`: server default).
     pub keep_versions: Option<i64>,
+    /// For a game imported from a loose file (a ROM or disc image): the
+    /// folder holding it, relative to the library ("" for the library
+    /// itself). `folder` is then the file's path inside the library.
+    pub loose_dir: Option<String>,
 }
 
 impl Game {
@@ -282,6 +288,9 @@ pub struct Version {
     pub reindexing: bool,
     /// The integrity check found its files damaged; hidden from players.
     pub damaged: bool,
+    /// JSON list of the files that make up a version of a loose-file game,
+    /// relative to the game's `loose_dir`. `None`: the whole version folder.
+    pub source_files: Option<String>,
 }
 
 impl Version {
@@ -322,11 +331,11 @@ const GAME_COLUMNS: &str =
     "id, slug, title, title_is_custom, description, library_id, folder, developers, \
      publishers, genres, release_date, steam_app_id, title_id, pcgamingwiki_page, wikipedia_page, cover_image, \
      banner_image, save_locations_json, save_locations_custom, metadata_status, metadata_error, metadata_fetched_at, \
-     created_at, updated_at, archived_at, keep_versions";
+     created_at, updated_at, archived_at, keep_versions, loose_dir";
 const VERSION_COLUMNS: &str = "id, game_id, name, platform, channel, is_current, \
      promote_when_ready, launch_command, setup_command, manifest_status, manifest_error, \
      total_size, created_at, content_store, content_error, index_generation, reindexing, \
-     damaged";
+     damaged, source_files";
 
 fn prefixed(columns: &str, alias: &str) -> String {
     columns
@@ -345,6 +354,9 @@ pub fn game_dir(config: &Config, game: &Game) -> Result<PathBuf> {
             game.library_id
         ))
     })?;
+    if let Some(loose_dir) = &game.loose_dir {
+        return loose::dir_in_library(&library.path, loose_dir);
+    }
     if !is_safe_component(&game.folder) {
         return Err(Error::Internal("unsafe game folder in database".into()));
     }
@@ -356,6 +368,15 @@ pub fn version_dir(config: &Config, game: &Game, version_name: &str) -> Result<P
         return Err(Error::Internal("unsafe version folder in database".into()));
     }
     Ok(game_dir(config, game)?.join(version_name))
+}
+
+/// Where a version's files are on disk: its version folder, or for a
+/// loose-file game the folder holding the file.
+pub fn version_root(config: &Config, game: &Game, version: &Version) -> Result<PathBuf> {
+    if version.source_files.is_some() {
+        return game_dir(config, game);
+    }
+    version_dir(config, game, &version.name)
 }
 
 // ---------------------------------------------------------------- games
@@ -710,7 +731,7 @@ pub fn validate_command(command: &str) -> Result<String> {
     if command.contains(['\n', '\r', '\0']) {
         return Err(Error::bad_request("commands must be a single line"));
     }
-    let program = command.split_whitespace().next().unwrap_or_default();
+    let program = program_path(command);
     let absolute = program.starts_with(['/', '\\']) || program.chars().nth(1) == Some(':');
     let climbs = program.split(['/', '\\']).any(|part| part == "..");
     if absolute || climbs {
@@ -719,6 +740,16 @@ pub fn validate_command(command: &str) -> Result<String> {
         ));
     }
     Ok(command.to_string())
+}
+
+/// The program part of a command: the first word, or the text between
+/// double quotes when it starts with one (paths with spaces).
+pub fn program_path(command: &str) -> &str {
+    let command = command.trim_start();
+    if let Some(rest) = command.strip_prefix('"') {
+        return rest.split('"').next().unwrap_or_default();
+    }
+    command.split_whitespace().next().unwrap_or_default()
 }
 
 fn clean_setup(setup: Option<&str>) -> Result<Option<String>> {
@@ -736,6 +767,8 @@ pub struct NewVersion<'a> {
     pub setup_command: Option<&'a str>,
     /// Become the current version for its platform/channel once indexed.
     pub make_current: bool,
+    /// For a loose-file game: the files making up the version.
+    pub source_files: Option<&'a [String]>,
 }
 
 /// Register a version folder. Its manifest is built in the background.
@@ -764,11 +797,16 @@ pub async fn insert_version(
     }
     let launch_command = validate_command(input.launch_command)?;
     let setup_command = clean_setup(input.setup_command)?;
+    let source_files = input
+        .source_files
+        .map(serde_json::to_string)
+        .transpose()
+        .map_err(|error| Error::Internal(error.to_string()))?;
 
     let result = sqlx::query_as::<_, Version>(AssertSqlSafe(format!(
         "INSERT INTO game_versions (id, game_id, name, platform, channel, promote_when_ready,
-                                    launch_command, setup_command, created_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING {VERSION_COLUMNS}"
+                                    launch_command, setup_command, created_at, source_files)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING {VERSION_COLUMNS}"
     )))
     .bind(new_id("ver"))
     .bind(&game.id)
@@ -779,6 +817,7 @@ pub async fn insert_version(
     .bind(launch_command)
     .bind(setup_command)
     .bind(now())
+    .bind(source_files)
     .fetch_one(pool)
     .await;
 
@@ -853,6 +892,10 @@ pub async fn delete_game(
 ) -> Result<()> {
     let game = get_game(pool, id).await?;
     let dir = game_dir(config, &game);
+    let loose_files = match game.loose_dir {
+        Some(_) => Some(loose::game_files(pool, &game.id).await?),
+        None => None,
+    };
 
     let mut tx = pool.begin().await?;
     sqlx::query("DELETE FROM games WHERE id = ?")
@@ -878,7 +921,15 @@ pub async fn delete_game(
 
     if delete_files {
         let dir = dir?;
-        if scan::is_real_dir(&dir).await {
+        if let Some(files) = loose_files {
+            // Only the game's own files: the folder holds other games too.
+            loose::remove_files(&dir, &files).await.map_err(|error| {
+                Error::Conflict(format!(
+                    "the game was removed from Ferric, but its files could not be \
+                     deleted ({error}). It won't be re-imported automatically."
+                ))
+            })?;
+        } else if scan::is_real_dir(&dir).await {
             tokio::fs::remove_dir_all(&dir).await.map_err(|error| {
                 Error::Conflict(format!(
                     "the game was removed from Ferric, but its folder could not be \

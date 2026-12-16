@@ -180,10 +180,7 @@ pub async fn game_page(
     let library_storage = state.stores.library_storage(&game.library_id);
     let mut versions = Vec::new();
     for version in library::list_versions(&state.pool, id).await? {
-        let has_folder = match library::version_dir(&state.config, &game, &version.name) {
-            Ok(dir) => scan::is_real_dir(&dir).await,
-            Err(_) => false,
-        };
+        let has_folder = library::loose::files_on_disk(&state.config, &game, &version).await;
         let files = match (
             &version.content_store,
             &version.content_error,

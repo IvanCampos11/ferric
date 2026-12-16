@@ -47,6 +47,7 @@ pub fn routes() -> Vec<Route> {
         cleanup::prune_all,
         libraries::libraries_page,
         libraries::scan_now,
+        libraries::import_file,
         uploads::uploads_page,
         uploads::cancel_upload,
         users::users_page,

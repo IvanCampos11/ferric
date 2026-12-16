@@ -632,6 +632,7 @@ pub async fn finish(state: &AppState, upload: &Upload) -> Result<Finished> {
             launch_command: &upload.launch_command,
             setup_command: upload.setup_command.as_deref(),
             make_current: upload.make_current,
+            source_files: None,
         },
     )
     .await?;

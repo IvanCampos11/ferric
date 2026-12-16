@@ -177,8 +177,10 @@ the entries for the platform of the **installed version**, not the OS: a
 Windows version running under Proton or Wine on Linux uses the `windows`
 paths, resolved inside its Wine prefix. `launch_command` and `setup_command` are
 relative to the install folder. The first word is the program path and
-the rest are arguments. The server guarantees it is a relative path that
-doesn't contain `..`.
+the rest are arguments; a path with spaces is wrapped in double quotes
+(`"Sky Pilot (USA).sfc"`). The server guarantees it is a relative path that
+doesn't contain `..`. For console platforms, the program path is the ROM or
+disc image to open in the emulator.
 
 ## 3. Downloading a version
 

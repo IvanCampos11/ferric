@@ -10,6 +10,7 @@ mod delete;
 mod integrity;
 mod library;
 mod limits;
+mod loose;
 mod packs;
 mod pairing;
 mod playtime;

@@ -22,7 +22,8 @@ pub(super) async fn check_folder_versions(run: &mut Run<'_>) -> Result<()> {
             continue; // deleted or re-indexed meanwhile
         };
         let game = crate::library::get_game(&run.state.pool, &game_id).await?;
-        let root = crate::library::version_dir(&run.state.config, &game, &name)?;
+        let version = crate::library::get_version(&run.state.pool, &version_id).await?;
+        let root = crate::library::version_root(&run.state.config, &game, &version)?;
         run.checked_versions.insert(version_id.clone());
         run.report.versions += 1;
         for file in &manifest.files {
