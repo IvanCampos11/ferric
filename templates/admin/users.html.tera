@@ -31,6 +31,7 @@
         <td class="num">{{ u.devices }}</td>
         <td class="nowrap">{{ u.created_at | datetime }}</td>
         <td class="actions">
+          {% if saves_enabled %}<a href="/admin/users/{{ u.id }}/saves" class="small">Cloud saves</a>{% endif %}
           {% if u.id != user.id %}
             {% if u.is_admin %}
             <form method="post" action="/admin/users/{{ u.id }}/demote"><button type="submit" class="small secondary">Make member</button></form>

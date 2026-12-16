@@ -8,6 +8,7 @@
   <h2>Cloud saves</h2>
   <p>{{ save_usage | bytes }} used{% if save_quota > 0 %} of {{ save_quota | bytes }}{% endif %}.
     {% if save_quota > 0 %}<progress value="{{ save_usage }}" max="{{ save_quota }}"></progress>{% endif %}</p>
+  <p><a href="/saves">Save history</a>: every snapshot per game, to download or restore.</p>
   <p class="muted small">Delete cloud saves for games you no longer play from each game's page.</p>
 </section>
 {% endif %}

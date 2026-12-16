@@ -12,6 +12,7 @@
 //! insert are one SQL statement, so two devices can't both win.
 
 pub mod api;
+pub mod history;
 pub mod routes;
 
 use sqlx::AssertSqlSafe;
@@ -108,7 +109,8 @@ pub async fn open(stores: &Stores, snapshot: &Snapshot) -> Result<SizedReader> {
 
 pub struct NewSnapshot<'a> {
     pub user_id: &'a str,
-    pub client_id: &'a str,
+    /// The paired client that uploaded it (`None`: restored on the web).
+    pub client_id: Option<&'a str>,
     pub device_name: &'a str,
     pub game_id: &'a str,
     pub platform: Platform,

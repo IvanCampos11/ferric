@@ -14,6 +14,7 @@ mod loose;
 mod packs;
 mod pairing;
 mod playtime;
+mod save_history;
 mod saves;
 mod scan;
 mod storage;
