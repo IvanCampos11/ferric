@@ -57,7 +57,7 @@
           {% if version.has_folder %}<form method="post" action="/admin/versions/{{ version.id }}/rescan"><button type="submit" class="small secondary" title="Hash the folder again after changing its files">Re-index</button></form>{% endif %}
           {% if version.can_retry_copy %}<form method="post" action="/admin/versions/{{ version.id }}/copy"><button type="submit" class="small secondary">Retry copy</button></form>{% endif %}
           {% if version.can_free %}<form method="post" action="/admin/versions/{{ version.id }}/free"><button type="submit" class="small secondary" title="Its files are in storage; the folder copy is no longer needed">Delete folder copy</button></form>{% endif %}
-          <form method="post" action="/admin/versions/{{ version.id }}/delete"><button type="submit" class="small danger" title="Remove from Ferric (files on disk stay)">Remove</button></form>
+          <a class="button small danger" href="/admin/versions/{{ version.id }}/delete" title="Remove from Ferric, showing what it frees first">Delete…</a>
         </td>
       </tr>
       <tr class="subrow">
@@ -81,6 +81,30 @@
     </tbody>
   </table></div>
   {% endif %}
+</section>
+
+<section class="panel">
+  <div class="panel-head">
+    <div>
+      <h2>Old versions</h2>
+      <p class="muted small">Keep only the newest versions of each platform and channel. Current versions and versions being indexed are never removed. Older ones are removed automatically; folders in the library stay on disk.</p>
+    </div>
+  </div>
+  <div class="panel-body">
+    <form method="post" action="/admin/games/{{ game.id }}/keep-versions" class="row">
+      <label>Keep the newest
+        <input name="keep" type="number" min="0" max="1000" value="{% if game.keep_versions is number %}{{ game.keep_versions }}{% endif %}" placeholder="{% if default_keep > 0 %}{{ default_keep }}{% else %}all{% endif %}" aria-label="Versions to keep" style="width: 6em">
+      </label>
+      <button type="submit" class="small secondary">Save</button>
+      <span class="hint">Empty: the server-wide setting ({% if default_keep > 0 %}{{ default_keep }}{% else %}keep all{% endif %}). 0: keep all.</span>
+    </form>
+    {% if cleanup.versions | length > 0 %}
+    <p>Would remove {% for v in cleanup.versions %}<strong>{{ v.name }}</strong> ({{ v.platform }}){% if not loop.last %}, {% endif %}{% endfor %}, freeing {{ cleanup.freed_bytes | bytes }} in storage.</p>
+    <form method="post" action="/admin/games/{{ game.id }}/prune-versions" class="inline"><button type="submit" class="small danger">Remove now</button></form>
+    {% elif cleanup.keep > 0 %}
+    <p class="muted small">Nothing to remove.</p>
+    {% endif %}
+  </div>
 </section>
 
 <section class="panel">

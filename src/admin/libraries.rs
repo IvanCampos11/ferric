@@ -41,6 +41,8 @@ pub async fn libraries_page(
             games,
         });
     }
+    let default_keep = crate::library::cleanup::default_keep(&state.pool).await?;
+    let (cleanup, _) = crate::library::cleanup::plan_all(&state.pool).await?;
     let last_scan = state
         .last_scan
         .read()
@@ -53,6 +55,8 @@ pub async fn libraries_page(
             section: "libraries",
             user: &admin.0,
             libraries,
+            default_keep,
+            cleanup,
             consoles: Platform::ALL
                 .into_iter()
                 .filter(|platform| platform.is_emulated())

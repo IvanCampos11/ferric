@@ -219,6 +219,8 @@ pub async fn game_page(
         .map(|location| format!("{}: {}\n", location.platform, location.path))
         .collect();
     let ready_versions = versions.iter().filter(|row| row.version.is_ready()).count();
+    let default_keep = library::cleanup::default_keep(&state.pool).await?;
+    let cleanup = library::cleanup::plan_for_game(&state.pool, &game, default_keep).await?;
     let library_label = match &library_storage {
         Some(store) => format!("{} · storage {store}", game.library_id),
         None => game.library_id.clone(),
@@ -241,6 +243,8 @@ pub async fn game_page(
             banner_url: game.banner_image.as_deref().map(assets::url),
             game: &game,
             versions,
+            default_keep,
+            cleanup,
             unimported,
             scan_error,
             platforms,

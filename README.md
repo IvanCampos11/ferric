@@ -138,6 +138,22 @@ play history from Ferric, and can optionally delete its folder from disk.
 Deleted folders that stay on disk, and deleted versions, are skipped by
 automatic import until you import them by hand again.
 
+### Old versions
+
+**Delete…** next to a version (on the game's admin page) shows what removing
+it frees first: the storage only it uses (data shared with other versions
+stays) and, for a version imported from a folder, the folder size, with an
+option to delete the folder too.
+
+To clean up automatically, set how many versions to keep per platform and
+channel: server-wide under **Admin → Libraries → Old versions**, or per game
+on its Versions tab (a game's setting wins; 0 keeps all). Older versions are
+removed within the hour; current versions and versions being indexed always
+stay. Both pages show what the setting would remove and how much it frees,
+with a **Remove now** button. Folders of removed versions stay on disk and
+aren't re-imported automatically. Storage they alone used is deleted by the
+daily cleanup.
+
 ### Automatic import
 
 Add a `ferric.version.toml` to a version folder and the next scan imports it.

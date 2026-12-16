@@ -2,11 +2,13 @@
 //!
 //! * `overview`: totals, what needs attention, recent activity
 //! * `games` and `versions`: the game list and each game's tabs
+//! * `cleanup`: deleting old versions, "keep the newest N"
 //! * `libraries`: folders to import and scans
 //! * `uploads`: uploads in progress from desktop clients
 //! * `users`: accounts and invites
 //! * `storage`: stores and backups
 
+mod cleanup;
 mod games;
 mod libraries;
 mod overview;
@@ -37,7 +39,12 @@ pub fn routes() -> Vec<Route> {
         versions::rescan_version,
         versions::free_version_folder,
         versions::retry_copy,
-        versions::delete_version,
+        cleanup::confirm_delete,
+        cleanup::delete_version,
+        cleanup::set_game_keep,
+        cleanup::prune_game,
+        cleanup::set_default_keep,
+        cleanup::prune_all,
         libraries::libraries_page,
         libraries::scan_now,
         libraries::import_file,

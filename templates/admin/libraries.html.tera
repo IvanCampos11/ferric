@@ -78,6 +78,27 @@
   {% endif %}
 </section>
 {% endfor %}
+<section class="panel">
+  <div class="panel-head">
+    <div>
+      <h2>Old versions</h2>
+      <p class="muted small">Server-wide default for how many versions each game keeps per platform and channel. A game's own setting (on its Versions tab) wins. Current versions are never removed; folders in a library stay on disk.</p>
+    </div>
+  </div>
+  <div class="panel-body">
+    <form method="post" action="/admin/old-versions/keep" class="row">
+      <label>Keep the newest
+        <input name="keep" type="number" min="0" max="1000" value="{% if default_keep > 0 %}{{ default_keep }}{% endif %}" placeholder="all" aria-label="Versions to keep" style="width: 6em">
+      </label>
+      <button type="submit" class="small secondary">Save</button>
+      <span class="hint">Empty or 0: keep all.</span>
+    </form>
+    {% if cleanup.versions > 0 %}
+    <p>{{ cleanup.versions }} old version(s) of {{ cleanup.games }} game(s) are due for removal, freeing {{ cleanup.freed_bytes | bytes }} in storage.</p>
+    <form method="post" action="/admin/old-versions/prune" class="inline"><button type="submit" class="small danger">Remove now</button></form>
+    {% endif %}
+  </div>
+</section>
 {% if last_scan %}
 <section class="panel">
   <div class="panel-head">

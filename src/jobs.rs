@@ -111,6 +111,9 @@ pub async fn cleanup(state: &AppState) {
     if let Err(error) = crate::saves::sweep(&state.pool, &state.config, &state.stores).await {
         tracing::warn!(%error, "cleaning up save snapshots failed");
     }
+    if let Err(error) = crate::library::cleanup::prune_all(&state.pool, &state.config).await {
+        tracing::warn!(%error, "removing old versions failed");
+    }
 }
 
 fn start_garbage_collection(state: AppState) {
