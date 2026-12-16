@@ -306,6 +306,7 @@ pub async fn run(state: &AppState) -> Result<ScanReport> {
             match super::import_game(pool, config, &library.id, &folder, None).await {
                 Ok(game) => {
                     state.metadata.request(pool, &game.id, false).await?;
+                    state.notify.game_added(&game.title);
                     report.imported_games.push(game.title);
                 }
                 Err(error) => report.error(format!("{folder}: {error}")),
@@ -316,6 +317,9 @@ pub async fn run(state: &AppState) -> Result<ScanReport> {
     // Game files lying loose (ROMs, disc images): one game each.
     for library in &config.libraries {
         let outcome = super::loose_import::scan_library(state, library).await?;
+        for title in &outcome.imported {
+            state.notify.game_added(title);
+        }
         report.imported_games.extend(outcome.imported);
         report.needs_attention += outcome.needs_platform;
         report.still_copying.extend(outcome.still_copying);

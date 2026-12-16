@@ -62,6 +62,7 @@ pub async fn import_game(
         Err(error) => return flash_error("/admin/libraries", error),
     };
     state.metadata.request(&state.pool, &game.id, false).await?;
+    state.notify.game_added(&game.title);
     flash_success(
         game_url(&game.id, "versions"),
         format!(

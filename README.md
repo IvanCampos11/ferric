@@ -355,8 +355,14 @@ ferric [--config PATH] [COMMAND]
 
 All options with defaults are in [ferric.example.toml](ferric.example.toml).
 The config file is found via `--config`, `$FERRIC_CONFIG`, or `./ferric.toml`.
-`FERRIC_DATA_DIR`, `FERRIC_HOST`, `FERRIC_PORT` and `FERRIC_PUBLIC_URL`
-override the file. Logging uses `RUST_LOG` (e.g. `RUST_LOG=debug`).
+`FERRIC_DATA_DIR`, `FERRIC_HOST`, `FERRIC_PORT`, `FERRIC_PUBLIC_URL` and
+`FERRIC_WEBHOOK_URL` override the file.
+
+**Notifications.** With `[notifications] webhook_url` (or
+`FERRIC_WEBHOOK_URL`) set to a Discord-compatible webhook, Ferric posts a
+short message when a game or version is added, an integrity check finds
+problems, a scheduled backup fails, or a local disk drops below
+`low_space_mib` free. Logging uses `RUST_LOG` (e.g. `RUST_LOG=debug`).
 
 ## Security notes
 

@@ -7,6 +7,7 @@ use crate::library::scan::ScanReport;
 use crate::library::worker::ManifestQueue;
 use crate::library::ManifestCache;
 use crate::metadata::MetadataQueue;
+use crate::notify::Notifier;
 use crate::rate_limit::RateLimits;
 use crate::storage::Stores;
 
@@ -29,4 +30,6 @@ pub struct AppState {
     pub scan_lock: Arc<tokio::sync::Mutex<()>>,
     /// Integrity checks never overlap either.
     pub integrity_lock: Arc<tokio::sync::Mutex<()>>,
+    /// Webhook notifications (does nothing when none is configured).
+    pub notify: Notifier,
 }

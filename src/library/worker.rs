@@ -9,6 +9,7 @@ use tokio::sync::mpsc;
 use super::{content, manifest};
 use crate::config::Config;
 use crate::error::Result;
+use crate::notify::Notifier;
 use crate::storage::Stores;
 
 enum Job {
@@ -41,7 +42,12 @@ impl ManifestQueue {
 
 /// Start the worker and queue every version left pending (e.g. by a
 /// restart) or still waiting to be copied into its library's store.
-pub async fn start(pool: SqlitePool, config: Arc<Config>, stores: Stores) -> Result<ManifestQueue> {
+pub async fn start(
+    pool: SqlitePool,
+    config: Arc<Config>,
+    stores: Stores,
+    notify: Notifier,
+) -> Result<ManifestQueue> {
     let (sender, mut receiver) = mpsc::unbounded_channel::<Job>();
     let queue = ManifestQueue { sender };
 
@@ -56,7 +62,7 @@ pub async fn start(pool: SqlitePool, config: Arc<Config>, stores: Stores) -> Res
         while let Some(job) = receiver.recv().await {
             let (version_id, result) = match job {
                 Job::Index(id) => {
-                    let result = build(&pool, &config, &stores, &id).await;
+                    let result = build(&pool, &config, &stores, &notify, &id).await;
                     (id, result)
                 }
                 Job::Ingest(id) => {
@@ -77,6 +83,7 @@ async fn build(
     pool: &SqlitePool,
     config: &Config,
     stores: &Stores,
+    notify: &Notifier,
     version_id: &str,
 ) -> Result<()> {
     let layout = config.manifest_layout;
@@ -121,6 +128,10 @@ async fn build(
             if !super::store_indexed_manifest(pool, version_id, &manifest, generation).await? {
                 tracing::info!(game = %game.title, version = %version.name, "re-indexed again meanwhile; the newer build wins");
                 return Ok(());
+            }
+            // New versions only, not re-indexed ones.
+            if !version.reindexing {
+                notify.version_ready(&game.title, &version.name);
             }
             // Libraries with storage keep their files there.
             if stores.library_storage(&game.library_id).is_some() {

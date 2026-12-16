@@ -106,6 +106,7 @@ pub async fn import_file(
     };
     state.manifests.enqueue(&version.id);
     state.metadata.request(&state.pool, &game.id, false).await?;
+    state.notify.game_added(&game.title);
     flash_success(
         game_url(&game.id, "versions"),
         format!("Imported \"{}\". Its file is being indexed.", game.title),
