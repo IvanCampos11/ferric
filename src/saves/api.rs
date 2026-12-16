@@ -119,7 +119,7 @@ pub async fn upload(
         &temp,
         NewSnapshot {
             user_id: &auth.user.id,
-            client_id: &auth.client.id,
+            client_id: Some(&auth.client.id),
             device_name: &auth.client.name,
             game_id: &game.id,
             platform,

@@ -59,7 +59,7 @@
   {% endfor %}
   </tbody>
 </table></div>
-<p class="muted small">The desktop client syncs these automatically. Older snapshots are kept as backups.</p>
+<p class="muted small">The desktop client syncs these automatically. Older snapshots are kept as backups; <a href="/saves">restore one</a> to make it the cloud version again.</p>
 <details>
   <summary>Delete my cloud saves for this game</summary>
   <form method="post" action="/games/{{ game.slug }}/saves/delete" class="stack">

@@ -34,7 +34,8 @@ with a pairing code and downloads games in verified, resumable chunks.
   players, and per-game and per-player stats for admins.
 - **Cloud saves.** Clients back up save games after playing and sync them
   between devices. On a conflict the player picks the local or the cloud
-  copy, like Steam. Older snapshots are kept as backups. Save locations come
+  copy, like Steam. Older snapshots are kept as backups that players (and
+  admins, for any player) can download or restore on the web. Save locations come
   from PCGamingWiki, or admins type them in.
 - **Local disk or S3, or both.** Cloud saves, artwork and backups can live in
   the data folder, another disk, or any S3-compatible bucket (AWS, Backblaze

@@ -1,0 +1,44 @@
+{% extends "base" %}
+{% block content %}
+{% if own %}
+<h1>Cloud saves</h1>
+{% else %}
+<h1>Cloud saves: {{ owner.display_name }}</h1>
+<p class="muted"><a href="/admin/users">Users</a> · {{ owner.username }}</p>
+{% endif %}
+<p>{{ usage | bytes }} used{% if quota > 0 %} of {{ quota | bytes }}{% endif %}.
+  {% if quota > 0 %}<progress value="{{ usage }}" max="{{ quota }}"></progress>{% endif %}</p>
+<p class="muted small">The newest {{ keep }} snapshots of each game are kept. Restoring an older one makes a copy of it the cloud version; devices download it on their next sync, and the snapshots in between stay in the list.</p>
+
+{% if games | length == 0 %}
+<p class="muted">No cloud saves yet. The desktop client uploads them after you play.</p>
+{% endif %}
+
+{% for game in games %}
+<section class="card">
+  <h2><a href="/games/{{ game.slug }}">{{ game.title }}</a></h2>
+  <p class="muted small">{{ game.snapshots | length }} snapshot{% if game.snapshots | length != 1 %}s{% endif %}, {{ game.total_bytes | bytes }}</p>
+  <div class="table-wrap"><table>
+    <thead><tr><th>Saved</th><th>Device</th><th>Platform</th><th>Size</th><th></th></tr></thead>
+    <tbody>
+    {% for snapshot in game.snapshots %}
+      <tr>
+        <td class="nowrap">{{ snapshot.created_at | datetime }}{% if loop.first %} <span class="tag ok">cloud version</span>{% endif %}</td>
+        <td>{{ snapshot.device_name }}</td>
+        <td><span class="tag">{{ snapshot.platform }}</span></td>
+        <td>{{ snapshot.size | bytes }}</td>
+        <td class="actions">
+          <a href="/saves/{{ snapshot.id }}/download">Download</a>
+          {% if not loop.first %}
+          <form method="post" action="/saves/{{ snapshot.id }}/restore" class="inline">
+            <button type="submit" class="small secondary">Restore</button>
+          </form>
+          {% endif %}
+        </td>
+      </tr>
+    {% endfor %}
+    </tbody>
+  </table></div>
+</section>
+{% endfor %}
+{% endblock content %}
