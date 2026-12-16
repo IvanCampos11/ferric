@@ -63,7 +63,10 @@ async fn scan_imports_described_folders_only() {
     // Dashboard reports what still needs a human: "Manual Game" and the
     // undescribed 1.1-wip version; plus the broken spec as a problem.
     let (_, page) = app.get_text("/admin/libraries").await;
-    assert!(page.contains("2 folder(s) need a manual import"), "{page}");
+    assert!(
+        page.contains("2 folder(s) or file(s) need a manual import"),
+        "{page}"
+    );
     assert!(
         page.contains("ferric.version.toml"),
         "the TOML error should be listed"

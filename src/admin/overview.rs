@@ -209,7 +209,7 @@ pub async fn overview(
             attention.push(Attention {
                 level: "warning",
                 title: format!(
-                    "{} folder(s) waiting for a manual import",
+                    "{} folder(s) or file(s) waiting for a manual import",
                     scan.needs_attention
                 ),
                 detail: None,

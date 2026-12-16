@@ -22,6 +22,8 @@ pub struct LibraryScan {
     pub unimported: Vec<String>,
     /// Unimported folders that were deleted from Ferric (auto-import skips them).
     pub ignored: Vec<String>,
+    /// Game files lying loose in the library (ROMs, disc images) not imported.
+    pub loose: Vec<super::loose_import::Waiting>,
 }
 
 /// True only for a real directory (symlinks are not followed, so nothing
@@ -53,6 +55,20 @@ pub fn list_subdirs(path: &Path) -> std::io::Result<Vec<String>> {
     Ok(names)
 }
 
+/// Sub-folders of a library named after a console and holding loose game
+/// files: they aren't game folders.
+async fn console_folders(library: PathBuf) -> HashSet<String> {
+    tokio::task::spawn_blocking(move || {
+        list_subdirs(&library)
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|name| super::loose::is_console_folder(&library, name))
+            .collect()
+    })
+    .await
+    .unwrap_or_default()
+}
+
 async fn subdirs(path: PathBuf) -> Result<Vec<String>> {
     tokio::task::spawn_blocking(move || list_subdirs(&path))
         .await
@@ -71,15 +87,21 @@ pub async fn scan_libraries(pool: &SqlitePool, config: &Config) -> Result<Vec<Li
                 .into_iter()
                 .collect();
 
+        let consoles = console_folders(library.path.clone()).await;
         let (unimported, error) = match subdirs(library.path.clone()).await {
             Ok(folders) => (
                 folders
                     .into_iter()
-                    .filter(|folder| !imported.contains(folder))
+                    .filter(|folder| !imported.contains(folder) && !consoles.contains(folder))
                     .collect(),
                 None,
             ),
             Err(error) => (Vec::new(), Some(error.to_string())),
+        };
+        let loose = if error.is_none() {
+            super::loose_import::waiting(pool, library).await?
+        } else {
+            Vec::new()
         };
 
         let ignored_set = super::ignored_folders(pool, &library.id).await?;
@@ -94,6 +116,7 @@ pub async fn scan_libraries(pool: &SqlitePool, config: &Config) -> Result<Vec<Li
             error,
             unimported,
             ignored,
+            loose,
         });
     }
     Ok(scans)
@@ -112,6 +135,9 @@ pub async fn unimported_versions(
             .await?
             .into_iter()
             .collect();
+    if game.loose_dir.is_some() {
+        return Ok(Vec::new()); // a single file, not a folder of versions
+    }
     let dir = super::game_dir(config, game)?;
     // Uploaded games live only in a store and have no folder.
     if tokio::fs::symlink_metadata(&dir).await.is_err() {
@@ -131,7 +157,8 @@ pub struct ScanReport {
     pub finished_at: OffsetDateTime,
     pub imported_games: Vec<String>,
     pub imported_versions: Vec<String>,
-    /// Folders without a description file, waiting for a manual import.
+    /// Folders without a description file, and game files whose console
+    /// isn't known, waiting for a manual import.
     pub needs_attention: usize,
     /// Version folders still changing (being copied in); imported later.
     #[serde(default)]
@@ -154,7 +181,7 @@ impl ScanReport {
         }
         if self.needs_attention > 0 {
             parts.push(format!(
-                "{} folder(s) need a manual import.",
+                "{} folder(s) or file(s) need a manual import.",
                 self.needs_attention
             ));
         }
@@ -253,10 +280,10 @@ pub async fn run(state: &AppState) -> Result<ScanReport> {
                 continue;
             }
         };
-        for folder in folders
-            .into_iter()
-            .filter(|f| !imported.contains(f) && !is_ignored(&library.id, f, ""))
-        {
+        let consoles = console_folders(library.path.clone()).await;
+        for folder in folders.into_iter().filter(|f| {
+            !imported.contains(f) && !consoles.contains(f) && !is_ignored(&library.id, f, "")
+        }) {
             let dir = library.path.join(&folder);
             let has_game_spec = match spec::read_game_spec(&dir).await {
                 Ok(game_spec) => game_spec.is_some(),
@@ -284,6 +311,18 @@ pub async fn run(state: &AppState) -> Result<ScanReport> {
                 Err(error) => report.error(format!("{folder}: {error}")),
             }
         }
+    }
+
+    // Game files lying loose (ROMs, disc images): one game each.
+    for library in &config.libraries {
+        let outcome = super::loose_import::scan_library(state, library).await?;
+        report.imported_games.extend(outcome.imported);
+        report.needs_attention += outcome.needs_platform;
+        report.still_copying.extend(outcome.still_copying);
+        outcome
+            .errors
+            .into_iter()
+            .for_each(|error| report.error(error));
     }
 
     // New version folders of imported games (including ones just imported).
@@ -328,6 +367,7 @@ pub async fn run(state: &AppState) -> Result<ScanReport> {
                 launch_command: &version_spec.launch,
                 setup_command: version_spec.setup.as_deref(),
                 make_current: version_spec.current,
+                source_files: None,
             };
             match super::import_version(pool, config, &game, input).await {
                 Ok(version) => {

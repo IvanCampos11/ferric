@@ -40,6 +40,7 @@ pub fn routes() -> Vec<Route> {
         versions::delete_version,
         libraries::libraries_page,
         libraries::scan_now,
+        libraries::import_file,
         uploads::uploads_page,
         uploads::cancel_upload,
         users::users_page,
