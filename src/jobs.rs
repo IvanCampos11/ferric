@@ -7,6 +7,7 @@
 //! * database backups every `backup.interval_hours`
 //! * integrity checks every `integrity.interval_hours`
 //! * a reachability check of every store at startup
+//! * free space checks of local stores, when webhook notifications are on
 //!
 //! The manifest and metadata workers are queues, started by their modules.
 
@@ -37,6 +38,7 @@ pub fn start(state: &AppState) {
     if state.config.integrity.interval_hours > 0 {
         start_integrity_checks(state.clone());
     }
+    crate::notify::space::start(state.clone());
 }
 
 fn start_integrity_checks(state: AppState) {
@@ -147,6 +149,7 @@ fn start_backups(state: AppState) {
                     crate::backup::run(&state.pool, &state.config, &state.stores).await
                 {
                     tracing::error!(%error, "scheduled database backup failed");
+                    state.notify.backup_failed();
                 }
             }
             tokio::time::sleep(BACKUP_CHECK_INTERVAL).await;

@@ -39,6 +39,7 @@ pub struct Config {
     pub artwork: ArtworkConfig,
     pub backup: BackupConfig,
     pub integrity: IntegrityConfig,
+    pub notifications: crate::notify::NotificationsConfig,
     /// Extra places to keep data: local folders or S3-compatible buckets.
     /// The built-in store `local` (the data directory) always exists.
     pub storage: Vec<StorageConfig>,
@@ -292,6 +293,7 @@ impl Default for Config {
             artwork: ArtworkConfig::default(),
             backup: BackupConfig::default(),
             integrity: IntegrityConfig::default(),
+            notifications: Default::default(),
             storage: Vec::new(),
             libraries: Vec::new(),
             manifest_layout: crate::library::manifest::Layout::default(),
@@ -384,6 +386,8 @@ impl Config {
         if let Ok(value) = std::env::var("FERRIC_PUBLIC_URL") {
             self.server.public_url = value;
         }
+        self.notifications
+            .apply_env(std::env::var("FERRIC_WEBHOOK_URL").ok());
         // Keep bucket credentials out of the config file if you like:
         // FERRIC_STORAGE_<ID>_ACCESS_KEY_ID / FERRIC_STORAGE_<ID>_SECRET_ACCESS_KEY
         for storage in &mut self.storage {
@@ -400,6 +404,7 @@ impl Config {
 
     pub fn validate(&mut self) -> Result<(), ConfigError> {
         self.server.public_url = self.server.public_url.trim_end_matches('/').to_string();
+        self.notifications.validate()?;
         if !self.server.public_url.starts_with("http://")
             && !self.server.public_url.starts_with("https://")
         {

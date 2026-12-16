@@ -11,6 +11,7 @@ mod integrity;
 mod library;
 mod limits;
 mod loose;
+mod notify;
 mod packs;
 mod pairing;
 mod playtime;

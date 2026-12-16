@@ -196,6 +196,9 @@ async fn run_locked(state: &AppState) -> Result<Report> {
         sampled = run.report.sampled,
         "integrity check finished"
     );
+    if run.report.problems > 0 {
+        state.notify.integrity_problems(run.report.problems);
+    }
     Ok(run.report)
 }
 

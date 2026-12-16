@@ -641,7 +641,11 @@ pub async fn finish(state: &AppState, upload: &Upload) -> Result<Finished> {
     // use other sources) and the ROM's file name.
     if new_game {
         state.metadata.request(pool, &game.id, false).await?;
+        state.notify.game_added(&game.title);
     }
+    state
+        .notify
+        .version_ready(&game.title, &upload.version_name);
     // Only now: until the version references its blobs, the upload keeps
     // them from being cleaned up.
     sqlx::query("DELETE FROM uploads WHERE id = ?")
