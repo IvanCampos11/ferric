@@ -175,10 +175,19 @@ async fn keeping_the_newest_versions() {
         .await
         .unwrap();
     assert_eq!(game.keep_versions, Some(1));
+    // Two steps: one current version per platform/channel is enforced row
+    // by row, so clear first.
     let set_current = |name: &'static str| {
-        sqlx::query("UPDATE game_versions SET is_current = (name = ?)")
-            .bind(name)
-            .execute(&app.pool)
+        let pool = app.pool.clone();
+        async move {
+            sqlx::query("UPDATE game_versions SET is_current = 0")
+                .execute(&pool)
+                .await?;
+            sqlx::query("UPDATE game_versions SET is_current = 1 WHERE name = ?")
+                .bind(name)
+                .execute(&pool)
+                .await
+        }
     };
     set_current("v2").await.unwrap();
     let prune = format!("/admin/games/{game_id}/prune-versions");
