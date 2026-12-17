@@ -68,12 +68,8 @@ impl Fixtures {
                 && rest.len() == 32
                 && rest.bytes().all(|b| b.is_ascii_hexdigit())
             {
-                let next = self.ids.len() + 1;
-                return self
-                    .ids
-                    .entry(text)
-                    .or_insert_with(|| format!("{prefix}_{next:032x}"))
-                    .clone();
+                let stable = format!("{prefix}_{:032x}", self.ids.len() + 1);
+                return self.ids.entry(text).or_insert(stable).clone();
             }
         }
         match key {
