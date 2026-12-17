@@ -1,0 +1,36 @@
+{
+  "blob_count": 5,
+  "created_at": "2026-01-01T00:00:00Z",
+  "expires_at": "2026-01-01T00:00:00Z",
+  "file_count": 5,
+  "game_folder": "Uploaded",
+  "game_id": null,
+  "id": "upl_00000000000000000000000000000008",
+  "library_id": "main",
+  "missing": [
+    {
+      "hash": "924592b9b103f14f833faafb67f480691f01988aa457c0061769f58cd47311bc",
+      "size": 8
+    },
+    {
+      "hash": "ade099751d2ea9f3393f0f32d20c6b980dd5d3b0989dea599b966ae0d3cd5a1e",
+      "size": 3
+    },
+    {
+      "hash": "e9a13f6477c09f04d26609fe31a1dd92540f18713a3c321826b28f2cceddc59f",
+      "size": 8
+    },
+    {
+      "hash": "eaedf3a49c391c0207a1e7e4ae976941b384bf6137ffa5573d3522c1297806d4",
+      "size": 8
+    },
+    {
+      "hash": "fc3a16d1dd45c2f96a463e407bd80fd94186ca2597d4f97dd78ad5cf6686c132",
+      "size": 6
+    }
+  ],
+  "missing_bytes": 33,
+  "storage": "library-main",
+  "total_size": 33,
+  "version_name": "1.0"
+}

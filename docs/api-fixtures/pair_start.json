@@ -1,0 +1,8 @@
+{
+  "expires_at": "2026-01-01T00:00:00Z",
+  "poll_interval_seconds": 5,
+  "poll_token": "<token>",
+  "user_code": "ABCD-EFGH",
+  "verification_url": "http://localhost:8080/device",
+  "verification_url_complete": "http://localhost:8080/device?code=ABCD-EFGH"
+}

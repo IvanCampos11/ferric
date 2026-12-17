@@ -1,0 +1,17 @@
+{
+  "chunk_size": 4,
+  "download_bytes": 4,
+  "files": [
+    {
+      "chunks": [
+        1
+      ],
+      "index": 0,
+      "path": "bin/game"
+    }
+  ],
+  "from": "ver_00000000000000000000000000000005",
+  "packs": [],
+  "removed": [],
+  "to": "ver_00000000000000000000000000000004"
+}

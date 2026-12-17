@@ -1,0 +1,21 @@
+{
+  "client": {
+    "created_at": "2026-01-01T00:00:00Z",
+    "id": "cli_00000000000000000000000000000001",
+    "last_seen_at": null,
+    "name": "Desktop",
+    "platform": "linux",
+    "user_id": "usr_00000000000000000000000000000002"
+  },
+  "server": {
+    "cloud_saves": true,
+    "max_save_snapshot_bytes": 1048576,
+    "version": "0.0.0"
+  },
+  "user": {
+    "display_name": "admin",
+    "id": "usr_00000000000000000000000000000002",
+    "is_admin": true,
+    "username": "admin"
+  }
+}

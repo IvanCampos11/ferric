@@ -1,0 +1,22 @@
+[
+  {
+    "blob_count": 5,
+    "created_at": "2026-01-01T00:00:00Z",
+    "expires_at": "2026-01-01T00:00:00Z",
+    "file_count": 5,
+    "game_folder": "Uploaded",
+    "game_id": null,
+    "id": "upl_00000000000000000000000000000008",
+    "library_id": "main",
+    "missing": [
+      {
+        "hash": "fc3a16d1dd45c2f96a463e407bd80fd94186ca2597d4f97dd78ad5cf6686c132",
+        "size": 6
+      }
+    ],
+    "missing_bytes": 6,
+    "storage": "library-main",
+    "total_size": 33,
+    "version_name": "1.0"
+  }
+]

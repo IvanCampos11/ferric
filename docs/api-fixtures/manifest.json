@@ -1,0 +1,39 @@
+{
+  "manifest": {
+    "chunk_size": 4,
+    "files": [
+      {
+        "chunks": [
+          "61be55a8e2f6b4e172338bddf184d6dbee29c98853e0a0485ecee7f27b9af0b4",
+          "4a8d8134f29b0b7b60c126f5532bc9f5d9bb73037373cf6fb872d81f1dcefdfd",
+          "b6fbd675f98e2abd22d4ed29fdc83150fedc48597e92dd1a7a24381d44a27451"
+        ],
+        "executable": false,
+        "path": "bin/game",
+        "size": 12
+      },
+      {
+        "chunks": [
+          "0967115f2813a3541eaef77de9d9d5773f1c0c04314b0bbfe4ff3b3b1c55b5d5"
+        ],
+        "executable": false,
+        "path": "data.bin",
+        "size": 4
+      }
+    ],
+    "format": 2,
+    "packs": [],
+    "total_size": 16
+  },
+  "version": {
+    "channel": "stable",
+    "created_at": "2026-01-01T00:00:00Z",
+    "id": "ver_00000000000000000000000000000004",
+    "is_current": false,
+    "launch_command": "bin/game --fullscreen",
+    "name": "v2",
+    "platform": "linux",
+    "setup_command": null,
+    "total_size": 16
+  }
+}
