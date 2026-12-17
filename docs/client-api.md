@@ -23,6 +23,42 @@ bucket) can't be reached right now. It's temporary: retry with a backoff
 (say 30 s, then a few minutes). Cloud save uploads and downloads, and
 artwork, can return it.
 
+## 0. Server info (no token)
+
+### `GET /info`
+
+Needs no token. Call it before pairing and on start-up:
+
+```json
+{
+  "server": "ferric",
+  "version": "0.2.0",
+  "api_version": 1,
+  "min_client_version": "0.1.0",
+  "capabilities": ["library", "delta_updates", "packs", "playtime", "uploads", "cloud_saves"]
+}
+```
+
+- `api_version` only changes for changes that break existing clients. If a
+  client doesn't know the number, or its own version is lower than
+  `min_client_version`, it should tell the user to update instead of
+  carrying on.
+- `capabilities` lists the features this server offers right now. Turn a
+  feature on only when its name is listed, and ignore names you don't know.
+  Names never change meaning once released; new features add new names.
+  `cloud_saves` is missing when the admin switched saves off.
+- A `404` here means an older Ferric server (0.2.0-rc.2 or earlier): assume
+  `api_version` 1 and the features in `GET /me`.
+
+| Capability | Endpoints |
+|---|---|
+| `library` | `/library`, `/games/{id}`, manifests, chunks |
+| `delta_updates` | `/versions/{id}/delta` |
+| `packs` | `/versions/{id}/packs/{pack}` |
+| `playtime` | `POST`/`GET /playtime` |
+| `uploads` | `/uploads` (admin clients) |
+| `cloud_saves` | `/games/{id}/saves`, `/saves/{id}` |
+
 ## 1. Pairing (signing a client in)
 
 Clients never see the user's password. They pair with a short code that the
@@ -98,9 +134,18 @@ was disabled). Drop it and pair again.
 {
   "client": { "id": "cli_…", "name": "Desk PC", "platform": "windows", "...": "…" },
   "user": { "id": "usr_…", "username": "ivan", "display_name": "Ivan", "is_admin": true },
-  "server": { "version": "0.1.0", "cloud_saves": true, "max_save_snapshot_bytes": 268435456 }
+  "server": {
+    "version": "0.2.0",
+    "api_version": 1,
+    "capabilities": ["library", "delta_updates", "packs", "playtime", "uploads", "cloud_saves"],
+    "cloud_saves": true,
+    "max_save_snapshot_bytes": 268435456
+  }
 }
 ```
+
+`capabilities` and `api_version` match [`GET /info`](#get-info); older
+servers don't send them.
 
 ### Library / game objects
 
