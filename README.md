@@ -34,7 +34,8 @@ with a pairing code and downloads games in verified, resumable chunks.
   players, and per-game and per-player stats for admins.
 - **Cloud saves.** Clients back up save games after playing and sync them
   between devices. On a conflict the player picks the local or the cloud
-  copy, like Steam. Older snapshots are kept as backups. Save locations come
+  copy, like Steam. Older snapshots are kept as backups that players (and
+  admins, for any player) can download or restore on the web. Save locations come
   from PCGamingWiki, or admins type them in.
 - **Local disk or S3, or both.** Cloud saves, artwork and backups can live in
   the data folder, another disk, or any S3-compatible bucket (AWS, Backblaze
@@ -138,6 +139,22 @@ play history from Ferric, and can optionally delete its folder from disk.
 Deleted folders that stay on disk, and deleted versions, are skipped by
 automatic import until you import them by hand again.
 
+### Old versions
+
+**Delete…** next to a version (on the game's admin page) shows what removing
+it frees first: the storage only it uses (data shared with other versions
+stays) and, for a version imported from a folder, the folder size, with an
+option to delete the folder too.
+
+To clean up automatically, set how many versions to keep per platform and
+channel: server-wide under **Admin → Libraries → Old versions**, or per game
+on its Versions tab (a game's setting wins; 0 keeps all). Older versions are
+removed within the hour; current versions and versions being indexed always
+stay. Both pages show what the setting would remove and how much it frees,
+with a **Remove now** button. Folders of removed versions stay on disk and
+aren't re-imported automatically. Storage they alone used is deleted by the
+daily cleanup.
+
 ### Automatic import
 
 Add a `ferric.version.toml` to a version folder and the next scan imports it.
@@ -174,6 +191,41 @@ A folder still being copied in isn't imported half-done: a scan waits until
 nothing in it has changed for `scan.settle_seconds` (2 minutes), and shows
 it as "still being copied" meanwhile. If a file changes while it's being
 indexed anyway, indexing fails with a clear message and is retried.
+
+### ROMs and disc images
+
+Console games kept as single files don't need a folder each. Put them
+directly in the library, or in a sub-folder named after the console:
+
+```
+/srv/games/
+├── Sky Pilot (USA).sfc          <- a SNES game (from the extension)
+├── snes/
+│   └── Moss Garden (Europe).smc
+└── ps1/
+    ├── Tide Runner (USA).cue    <- imported with its .bin tracks
+    └── Tide Runner (USA).bin
+```
+
+Each file becomes a game with one version: the title is the file name
+without `(region)` and `[tag]` groups, the launch command is the file, and
+clients download only that file and its companions (the tracks a `.cue` or
+`.gdi` lists, the discs an `.m3u` lists). Scans import them automatically,
+once they've stopped changing, and queue the metadata lookup.
+
+The console comes from the folder's name (`switch`, `gamecube`, `wii`,
+`nes`, `snes`, `n64`, `gb`, `gbc`, `gba`, `nds`, `genesis`, `ps1`, `ps2`,
+`psp`, and common variants like `Super Nintendo`, `psx` or `Mega Drive`),
+or from the extension: `.nsp` `.xci` `.nsz` `.xcz` `.gcm` `.wbfs` `.wad`
+`.nes` `.sfc` `.smc` `.z64` `.n64` `.v64` `.gb` `.gbc` `.gba` `.nds` `.md`
+`.gen` `.smd` `.pbp` `.cso`. Extensions several consoles use (`.iso`,
+`.cue`, `.chd`, `.gdi`, `.m3u`, `.rvz`, `.ciso`) are only imported from a
+console folder; elsewhere they're listed under **Admin → Libraries** to
+import with a console chosen by hand. The library folder's own name counts
+too, so a library at `/srv/roms/gba` needs no sub-folder.
+
+Deleting such a game with its files deletes only that file and its
+companions.
 
 ### Metadata
 
@@ -320,8 +372,14 @@ ferric [--config PATH] [COMMAND]
 
 All options with defaults are in [ferric.example.toml](ferric.example.toml).
 The config file is found via `--config`, `$FERRIC_CONFIG`, or `./ferric.toml`.
-`FERRIC_DATA_DIR`, `FERRIC_HOST`, `FERRIC_PORT` and `FERRIC_PUBLIC_URL`
-override the file. Logging uses `RUST_LOG` (e.g. `RUST_LOG=debug`).
+`FERRIC_DATA_DIR`, `FERRIC_HOST`, `FERRIC_PORT`, `FERRIC_PUBLIC_URL` and
+`FERRIC_WEBHOOK_URL` override the file.
+
+**Notifications.** With `[notifications] webhook_url` (or
+`FERRIC_WEBHOOK_URL`) set to a Discord-compatible webhook, Ferric posts a
+short message when a game or version is added, an integrity check finds
+problems, a scheduled backup fails, or a local disk drops below
+`low_space_mib` free. Logging uses `RUST_LOG` (e.g. `RUST_LOG=debug`).
 
 ## Security notes
 

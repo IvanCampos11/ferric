@@ -177,8 +177,10 @@ the entries for the platform of the **installed version**, not the OS: a
 Windows version running under Proton or Wine on Linux uses the `windows`
 paths, resolved inside its Wine prefix. `launch_command` and `setup_command` are
 relative to the install folder. The first word is the program path and
-the rest are arguments. The server guarantees it is a relative path that
-doesn't contain `..`.
+the rest are arguments; a path with spaces is wrapped in double quotes
+(`"Sky Pilot (USA).sfc"`). The server guarantees it is a relative path that
+doesn't contain `..`. For console platforms, the program path is the ROM or
+disc image to open in the emulator.
 
 ## 3. Downloading a version
 
@@ -549,7 +551,10 @@ When `server.cloud_saves` is true, the client backs up a player's saves to
 the server and keeps them in sync between devices. The server stores
 snapshots: each is one zip of the save files, kept per player and game. The
 newest snapshot is **the cloud version**. Older ones (up to `keep`) are
-backups, which players can download from the game's web page.
+backups, which players can download or restore on the web (`/saves`).
+Restoring stores a copy of the old snapshot as a new cloud version (new
+`id`, `device_name` like "Restored from Desk PC, 2026-11-24 20:30 UTC"), so
+clients see it as an ordinary "cloud changed" and need nothing extra.
 
 The server doesn't read the zips, so the client decides what's in them. Use
 this layout so every client can restore any snapshot:

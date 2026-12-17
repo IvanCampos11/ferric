@@ -62,6 +62,7 @@ pub async fn import_game(
         Err(error) => return flash_error("/admin/libraries", error),
     };
     state.metadata.request(&state.pool, &game.id, false).await?;
+    state.notify.game_added(&game.title);
     flash_success(
         game_url(&game.id, "versions"),
         format!(
@@ -180,10 +181,7 @@ pub async fn game_page(
     let library_storage = state.stores.library_storage(&game.library_id);
     let mut versions = Vec::new();
     for version in library::list_versions(&state.pool, id).await? {
-        let has_folder = match library::version_dir(&state.config, &game, &version.name) {
-            Ok(dir) => scan::is_real_dir(&dir).await,
-            Err(_) => false,
-        };
+        let has_folder = library::loose::files_on_disk(&state.config, &game, &version).await;
         let files = match (
             &version.content_store,
             &version.content_error,
@@ -222,6 +220,8 @@ pub async fn game_page(
         .map(|location| format!("{}: {}\n", location.platform, location.path))
         .collect();
     let ready_versions = versions.iter().filter(|row| row.version.is_ready()).count();
+    let default_keep = library::cleanup::default_keep(&state.pool).await?;
+    let cleanup = library::cleanup::plan_for_game(&state.pool, &game, default_keep).await?;
     let library_label = match &library_storage {
         Some(store) => format!("{} · storage {store}", game.library_id),
         None => game.library_id.clone(),
@@ -244,6 +244,8 @@ pub async fn game_page(
             banner_url: game.banner_image.as_deref().map(assets::url),
             game: &game,
             versions,
+            default_keep,
+            cleanup,
             unimported,
             scan_error,
             platforms,

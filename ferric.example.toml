@@ -70,6 +70,17 @@ max_mib_per_second = 50
 sample_percent = 1.0
 sample_max_mib = 512
 
+[notifications]
+# Discord-compatible webhook for short notices: new games and versions,
+# integrity problems, failed scheduled backups and low disk space. Messages
+# name games and versions only. FERRIC_WEBHOOK_URL overrides this (set it
+# empty to turn notifications off). At most one message every 5 seconds;
+# more are joined into the next one.
+# webhook_url = "https://discord.com/api/webhooks/..."
+# Warn once when a local store's disk has less free space than this (MiB),
+# and again only after it recovered. Never lower than server.min_free_mib.
+low_space_mib = 10240
+
 [backup]
 # Hours between automatic database backups (0 = off).
 interval_hours = 24

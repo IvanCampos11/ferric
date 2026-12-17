@@ -53,6 +53,7 @@ async fn render(
             open_invites,
             new_invite,
             invite_ttl_days: state.config.auth.invite_ttl_days,
+            saves_enabled: state.config.saves.enabled,
             flash,
         },
     ))

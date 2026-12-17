@@ -161,7 +161,7 @@ fn file_path(
     version: &Version,
     file: &ManifestFile,
 ) -> Result<PathBuf> {
-    let root = super::version_dir(config, game, &version.name)?;
+    let root = super::version_root(config, game, version)?;
     manifest::resolve(&root, &file.path)
         .ok_or_else(|| Error::Internal("manifest contains an unsafe path".into()))
 }

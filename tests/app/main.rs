@@ -3,15 +3,19 @@
 
 mod artwork;
 mod auth;
+mod cleanup;
 mod content;
 mod csrf;
 mod delete;
 mod integrity;
 mod library;
 mod limits;
+mod loose;
+mod notify;
 mod packs;
 mod pairing;
 mod playtime;
+mod save_history;
 mod saves;
 mod scan;
 mod storage;

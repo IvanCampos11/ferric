@@ -12,6 +12,7 @@ pub mod integrity;
 pub mod jobs;
 pub mod library;
 pub mod metadata;
+pub mod notify;
 pub mod rate_limit;
 pub mod saves;
 pub mod secrets;
@@ -54,8 +55,14 @@ pub async fn build_rocket(config: Config, pool: SqlitePool) -> Result<Rocket<Bui
     let stores = storage::Stores::load(&pool, &config).await?;
     tokio::fs::create_dir_all(config.temp_dir()).await?;
     let config = Arc::new(config);
-    let manifests =
-        library::worker::start(pool.clone(), Arc::clone(&config), stores.clone()).await?;
+    let notify = notify::Notifier::start(config.notifications.webhook_url.as_deref());
+    let manifests = library::worker::start(
+        pool.clone(),
+        Arc::clone(&config),
+        stores.clone(),
+        notify.clone(),
+    )
+    .await?;
     let metadata = metadata::start(pool.clone(), Arc::clone(&config), stores.clone()).await?;
 
     // Rocket is configured from ferric.toml only (no Rocket.toml / ROCKET_* env).
@@ -88,6 +95,7 @@ pub async fn build_rocket(config: Config, pool: SqlitePool) -> Result<Rocket<Bui
         last_scan: Arc::new(RwLock::new(None)),
         scan_lock: Arc::new(tokio::sync::Mutex::new(())),
         integrity_lock: Arc::new(tokio::sync::Mutex::new(())),
+        notify,
     };
 
     jobs::start(&state);

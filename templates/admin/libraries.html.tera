@@ -4,7 +4,7 @@
   <div>
     <h1>Libraries</h1>
     <p class="subtitle">
-      {% if auto_scan %}Folders with a <code>ferric.version.toml</code> or <code>ferric.game.toml</code> are imported automatically every {{ scan_interval }} minutes.
+      {% if auto_scan %}Folders with a <code>ferric.version.toml</code> or <code>ferric.game.toml</code>, and ROMs or disc images whose console is known, are imported automatically every {{ scan_interval }} minutes.
       {% else %}Automatic import is off; <strong>Scan now</strong> imports folders that describe themselves.{% endif %}
     </p>
   </div>
@@ -27,7 +27,7 @@
   {% if library.error %}
     <div class="panel-body"><div class="flash flash-error">Can't read this folder: {{ library.error }}</div></div>
   {% elif library.unimported | length == 0 %}
-    <div class="empty"><p>Every folder in this library is imported.</p></div>
+    {% if library.loose | length == 0 %}<div class="empty"><p>Every folder in this library is imported.</p></div>{% endif %}
   {% else %}
   <div class="table-wrap"><table>
     <thead><tr><th>Folder waiting to be imported</th><th>Import as</th></tr></thead>
@@ -48,8 +48,57 @@
     </tbody>
   </table></div>
   {% endif %}
+  {% if library.loose | length > 0 %}
+  <div class="table-wrap"><table>
+    <thead><tr><th>Game file waiting to be imported</th><th>Import as</th></tr></thead>
+    <tbody>
+    {% for file in library.loose %}
+      <tr>
+        <td><strong>{{ file.path }}</strong>
+          {% if file.ignored %} <span class="badge" title="Deleted from Ferric earlier. Auto-import skips it.">deleted earlier</span>{% endif %}
+          {% if not file.platform %} <span class="badge warn" title="Several consoles use this kind of file. Put it in a folder named after the console, or choose one here.">needs a console</span>{% endif %}
+          {% if file.missing | length > 0 %}<div class="muted small">Missing: {{ file.missing | join(sep=", ") }}</div>{% endif %}
+        </td>
+        <td>
+          <form method="post" action="/admin/libraries/import-file" class="row">
+            <input type="hidden" name="library_id" value="{{ library.id }}">
+            <input type="hidden" name="path" value="{{ file.path }}">
+            <input name="title" value="{{ file.title }}" aria-label="Title" required maxlength="200">
+            <select name="platform" aria-label="Console" required>
+              {% if not file.platform %}<option value="">Console…</option>{% endif %}
+              {% for console in consoles %}<option value="{{ console }}"{% if file.platform == console %} selected{% endif %}>{{ console }}</option>{% endfor %}
+            </select>
+            <button type="submit" class="small"{% if file.missing | length > 0 %} disabled{% endif %}>Import</button>
+          </form>
+        </td>
+      </tr>
+    {% endfor %}
+    </tbody>
+  </table></div>
+  {% endif %}
 </section>
 {% endfor %}
+<section class="panel">
+  <div class="panel-head">
+    <div>
+      <h2>Old versions</h2>
+      <p class="muted small">Server-wide default for how many versions each game keeps per platform and channel. A game's own setting (on its Versions tab) wins. Current versions are never removed; folders in a library stay on disk.</p>
+    </div>
+  </div>
+  <div class="panel-body">
+    <form method="post" action="/admin/old-versions/keep" class="row">
+      <label>Keep the newest
+        <input name="keep" type="number" min="0" max="1000" value="{% if default_keep > 0 %}{{ default_keep }}{% endif %}" placeholder="all" aria-label="Versions to keep" style="width: 6em">
+      </label>
+      <button type="submit" class="small secondary">Save</button>
+      <span class="hint">Empty or 0: keep all.</span>
+    </form>
+    {% if cleanup.versions > 0 %}
+    <p>{{ cleanup.versions }} old version(s) of {{ cleanup.games }} game(s) are due for removal, freeing {{ cleanup.freed_bytes | bytes }} in storage.</p>
+    <form method="post" action="/admin/old-versions/prune" class="inline"><button type="submit" class="small danger">Remove now</button></form>
+    {% endif %}
+  </div>
+</section>
 {% if last_scan %}
 <section class="panel">
   <div class="panel-head">

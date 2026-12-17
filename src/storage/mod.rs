@@ -97,6 +97,14 @@ impl Store {
         }
     }
 
+    /// Free disk space under a local store (`None` for buckets).
+    pub fn free_space(&self) -> Option<u64> {
+        match &self.backend {
+            Backend::Local(store) => crate::util::free_space(store.root()),
+            _ => None,
+        }
+    }
+
     /// Why the store can't be used at all, if that's the case.
     pub fn problem(&self) -> Option<&str> {
         match &self.backend {

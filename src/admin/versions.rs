@@ -1,5 +1,5 @@
 //! A game's versions: importing, editing, making current, re-indexing,
-//! storage and removal.
+//! and storage. Removal is in `cleanup`.
 
 use rocket::form::Form;
 use rocket::{post, FromForm, State};
@@ -7,7 +7,7 @@ use rocket::{post, FromForm, State};
 use super::game_url;
 use crate::auth::AdminUser;
 use crate::error::Error;
-use crate::library::{self, scan, Channel, NewVersion, Platform};
+use crate::library::{self, Channel, NewVersion, Platform};
 use crate::state::AppState;
 use crate::web::{flash_error, flash_success, FormResult};
 
@@ -37,6 +37,7 @@ pub async fn import_version(
         launch_command: &form.launch_command,
         setup_command: form.setup_command.as_deref(),
         make_current: form.make_current,
+        source_files: None,
     };
     match library::import_version(&state.pool, &state.config, &game, input).await {
         Ok(version) => {
@@ -101,8 +102,7 @@ pub async fn rescan_version(state: &State<AppState>, _admin: AdminUser, id: &str
     let version = library::get_version(&state.pool, id).await?;
     let game = library::get_game(&state.pool, &version.game_id).await?;
     let back = game_url(&version.game_id, "versions");
-    let dir = library::version_dir(&state.config, &game, &version.name)?;
-    if !scan::is_real_dir(&dir).await {
+    if !library::loose::files_on_disk(&state.config, &game, &version).await {
         return flash_error(
             back,
             Error::bad_request(
@@ -137,10 +137,7 @@ pub async fn free_version_folder(
         );
     };
     let game = library::get_game(&state.pool, &version.game_id).await?;
-    let dir = library::version_dir(&state.config, &game, &version.name)?;
-    if scan::is_real_dir(&dir).await {
-        tokio::fs::remove_dir_all(&dir).await?;
-    }
+    library::loose::remove_from_disk(&state.config, &game, &version).await?;
     flash_success(
         back,
         format!(
@@ -161,19 +158,5 @@ pub async fn retry_copy(state: &State<AppState>, _admin: AdminUser, id: &str) ->
     flash_success(
         game_url(&version.game_id, "versions"),
         format!("Copying \"{}\" into storage again…", version.name),
-    )
-}
-
-#[post("/admin/versions/<id>/delete")]
-pub async fn delete_version(state: &State<AppState>, _admin: AdminUser, id: &str) -> FormResult {
-    let version = library::get_version(&state.pool, id).await?;
-    library::delete_version(&state.pool, id).await?;
-    flash_success(
-        game_url(&version.game_id, "versions"),
-        format!(
-            "Removed \"{}\" from Ferric. Its files are untouched, and auto-import \
-             will skip the folder until you import it by hand.",
-            version.name
-        ),
     )
 }
