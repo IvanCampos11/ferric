@@ -7,6 +7,7 @@ mod cleanup;
 mod content;
 mod csrf;
 mod delete;
+mod fixtures;
 mod integrity;
 mod library;
 mod limits;
