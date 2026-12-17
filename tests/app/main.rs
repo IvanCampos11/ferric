@@ -21,6 +21,7 @@ mod scan;
 mod storage;
 mod storage_admin;
 mod updates;
+mod upgrade;
 mod uploads;
 
 use std::path::{Path, PathBuf};
@@ -62,48 +63,23 @@ impl TestApp {
     pub async fn with_config(adjust: impl FnOnce(&mut Config)) -> Self {
         let data = tempfile::tempdir().unwrap();
         let library = tempfile::tempdir().unwrap();
-        let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-
-        let defaults = Config::default();
-        let mut config = Config {
-            data_dir: data.path().to_path_buf(),
-            server: ServerConfig {
-                templates_dir: root.join("templates"),
-                static_dir: root.join("static"),
-                ..defaults.server
-            },
-            libraries: vec![LibraryConfig {
-                id: "main".into(),
-                path: library.path().to_path_buf(),
-                storage: None,
-            }],
-            scan: ScanConfig {
-                interval_minutes: 0,
-                auto_import: false,
-                settle_seconds: 0,
-            },
-            metadata: MetadataConfig { enabled: false },
-            manifest_layout: Layout {
-                chunk_size: 4,
-                pack_threshold: 0,
-                pack_size: 0,
-            },
-            saves: SavesConfig {
-                enabled: true,
-                max_snapshot_mib: 1,
-                keep: 3,
-                ..Default::default()
-            },
-            // Tests trigger backups themselves.
-            backup: ferric::config::BackupConfig {
-                interval_hours: 0,
-                ..Default::default()
-            },
-            ..defaults
-        };
+        let mut config = test_config(data.path(), library.path());
         adjust(&mut config);
 
         let pool = ferric::db::connect(&config.database_path()).await.unwrap();
+        Self::boot(config, pool, library, data).await
+    }
+
+    /// Start on a data directory that already has a database, opening it the
+    /// way the server does (pre-upgrade backup, then migrations).
+    pub async fn from_existing(data: TempDir) -> Self {
+        let library = tempfile::tempdir().unwrap();
+        let config = test_config(data.path(), library.path());
+        let pool = ferric::upgrade::open(&config).await.unwrap();
+        Self::boot(config, pool, library, data).await
+    }
+
+    async fn boot(config: Config, pool: SqlitePool, library: TempDir, data: TempDir) -> Self {
         let rocket = ferric::build_rocket(config.clone(), pool.clone())
             .await
             .unwrap();
@@ -233,6 +209,10 @@ impl TestApp {
             .clone()
     }
 
+    pub fn data_path(&self) -> &Path {
+        &self.config.data_dir
+    }
+
     pub fn library_path(&self) -> &Path {
         self.library.path()
     }
@@ -282,4 +262,47 @@ pub fn form_encode(fields: &[(&str, &str)]) -> String {
         .map(|(key, value)| format!("{}={}", encode(key), encode(value)))
         .collect::<Vec<_>>()
         .join("&")
+}
+
+/// The config every test app starts from.
+fn test_config(data: &Path, library: &Path) -> Config {
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+
+    let defaults = Config::default();
+    Config {
+        data_dir: data.to_path_buf(),
+        server: ServerConfig {
+            templates_dir: root.join("templates"),
+            static_dir: root.join("static"),
+            ..defaults.server
+        },
+        libraries: vec![LibraryConfig {
+            id: "main".into(),
+            path: library.to_path_buf(),
+            storage: None,
+        }],
+        scan: ScanConfig {
+            interval_minutes: 0,
+            auto_import: false,
+            settle_seconds: 0,
+        },
+        metadata: MetadataConfig { enabled: false },
+        manifest_layout: Layout {
+            chunk_size: 4,
+            pack_threshold: 0,
+            pack_size: 0,
+        },
+        saves: SavesConfig {
+            enabled: true,
+            max_snapshot_mib: 1,
+            keep: 3,
+            ..Default::default()
+        },
+        // Tests trigger backups themselves.
+        backup: ferric::config::BackupConfig {
+            interval_hours: 0,
+            ..Default::default()
+        },
+        ..defaults
+    }
 }
