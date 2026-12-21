@@ -52,6 +52,11 @@ async fn device_pairing_flow() {
     let (status, me) = app.api_get("/api/v1/client/me", &token).await;
     assert_eq!(status, Status::Ok);
     assert_eq!(me["user"]["username"], "dana");
+    assert_eq!(me["server"]["api_version"], 1);
+    assert!(me["server"]["capabilities"]
+        .as_array()
+        .unwrap()
+        .contains(&json!("library")));
     let client_id = me["client"]["id"].as_str().unwrap().to_string();
 
     // Revoking from the account page kills the token.
@@ -107,4 +112,30 @@ async fn client_can_sign_itself_out() {
     assert_eq!(status, Status::NoContent);
     let (status, _) = app.api_get("/api/v1/client/me", &token).await;
     assert_eq!(status, Status::Unauthorized);
+}
+
+#[rocket::async_test]
+async fn server_info_needs_no_token() {
+    let app = TestApp::new().await;
+    let (status, body) = app.get_text("/api/v1/client/info").await;
+    assert_eq!(status, Status::Ok);
+    let info: serde_json::Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(info["server"], "ferric");
+    assert_eq!(info["version"], env!("CARGO_PKG_VERSION"));
+    assert_eq!(info["api_version"], 1);
+    assert!(info["min_client_version"].is_string());
+    let capabilities = info["capabilities"].as_array().unwrap();
+    assert!(capabilities.contains(&json!("library")));
+    assert!(capabilities.contains(&json!("cloud_saves")));
+}
+
+#[rocket::async_test]
+async fn server_info_hides_switched_off_features() {
+    let app = TestApp::with_config(|config| config.saves.enabled = false).await;
+    let (_, body) = app.get_text("/api/v1/client/info").await;
+    let info: serde_json::Value = serde_json::from_str(&body).unwrap();
+    assert!(!info["capabilities"]
+        .as_array()
+        .unwrap()
+        .contains(&json!("cloud_saves")));
 }

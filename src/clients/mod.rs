@@ -6,6 +6,7 @@
 //!    client token (shown once; only its hash is stored).
 
 pub mod api;
+pub mod info;
 pub mod routes;
 
 use serde::Serialize;
