@@ -15,7 +15,8 @@
       "packs",
       "playtime",
       "uploads",
-      "cloud_saves"
+      "cloud_saves",
+      "save_chunks"
     ],
     "cloud_saves": true,
     "max_save_snapshot_bytes": 1048576,

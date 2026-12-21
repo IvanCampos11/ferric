@@ -81,6 +81,33 @@ impl LocalStore {
         Ok(Some(SizedReader::new(file.take(length), length)))
     }
 
+    pub async fn get_range(
+        &self,
+        key: &str,
+        start: u64,
+        end: u64,
+    ) -> io::Result<Option<SizedReader>> {
+        use tokio::io::{AsyncReadExt, AsyncSeekExt};
+        let mut file = match tokio::fs::File::open(self.path(key)).await {
+            Ok(file) => file,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+            Err(error) => return Err(error),
+        };
+        let metadata = file.metadata().await?;
+        if !metadata.is_file() {
+            return Ok(None);
+        }
+        if metadata.len() < end {
+            return Err(io::Error::new(
+                io::ErrorKind::UnexpectedEof,
+                format!("the object has {} bytes, not {end}", metadata.len()),
+            ));
+        }
+        file.seek(io::SeekFrom::Start(start)).await?;
+        let length = end - start;
+        Ok(Some(SizedReader::new(file.take(length), length)))
+    }
+
     pub async fn exists(&self, key: &str) -> io::Result<bool> {
         match tokio::fs::metadata(self.path(key)).await {
             Ok(metadata) => Ok(metadata.is_file()),

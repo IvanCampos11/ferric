@@ -110,6 +110,9 @@ pub async fn cleanup(state: &AppState) {
     if let Err(error) = crate::uploads::expire(&state.pool, &state.config).await {
         tracing::warn!(%error, "cleaning up stale uploads failed");
     }
+    if let Err(error) = crate::saves::chunked::expire(&state.pool, &state.config).await {
+        tracing::warn!(%error, "cleaning up stale save uploads failed");
+    }
     if let Err(error) = crate::saves::sweep(&state.pool, &state.config, &state.stores).await {
         tracing::warn!(%error, "cleaning up save snapshots failed");
     }

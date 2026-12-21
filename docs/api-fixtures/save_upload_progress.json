@@ -1,0 +1,13 @@
+{
+  "chunk_size": 16777216,
+  "created_at": "2026-01-01T00:00:00Z",
+  "expires_at": "2026-01-01T00:00:00Z",
+  "force": false,
+  "game_id": "game_0000000000000000000000000000000b",
+  "id": "saveupl_0000000000000000000000000000000c",
+  "parent_id": null,
+  "platform": "linux",
+  "received": 8,
+  "sha256": "35ca48ebf151ede8854e583970e84bacf0717bb5a487e9e65f0fc5150f2b442a",
+  "size": 25
+}

@@ -166,6 +166,23 @@ impl Store {
         .map_err(|error| self.error("read", key, error))
     }
 
+    /// Open bytes `start..end` of an object; `None` if it doesn't exist.
+    /// Fails if the object is shorter than `end`.
+    pub async fn get_range(&self, key: &str, start: u64, end: u64) -> Result<Option<SizedReader>> {
+        check_key(key)?;
+        if start >= end {
+            return Err(Error::Internal(format!(
+                "empty range {start}..{end} of {key}"
+            )));
+        }
+        match &self.backend {
+            Backend::Local(store) => store.get_range(key, start, end).await,
+            Backend::S3(store) => store.get_range(key, start, end).await,
+            Backend::Broken { .. } => return Err(self.broken().expect("broken")),
+        }
+        .map_err(|error| self.error("read", key, error))
+    }
+
     pub async fn exists(&self, key: &str) -> Result<bool> {
         check_key(key)?;
         match &self.backend {
