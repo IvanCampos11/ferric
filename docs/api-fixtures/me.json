@@ -8,6 +8,15 @@
     "user_id": "usr_00000000000000000000000000000002"
   },
   "server": {
+    "api_version": 1,
+    "capabilities": [
+      "library",
+      "delta_updates",
+      "packs",
+      "playtime",
+      "uploads",
+      "cloud_saves"
+    ],
     "cloud_saves": true,
     "max_save_snapshot_bytes": 1048576,
     "version": "0.0.0"
