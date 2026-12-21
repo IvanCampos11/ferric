@@ -12,6 +12,7 @@
 //! insert are one SQL statement, so two devices can't both win.
 
 pub mod api;
+pub mod chunked;
 pub mod history;
 pub mod routes;
 
@@ -107,6 +108,30 @@ pub async fn open(stores: &Stores, snapshot: &Snapshot) -> Result<SizedReader> {
     }
 }
 
+/// Open bytes `start..end` of a snapshot's zip (resuming a download).
+pub async fn open_range(
+    stores: &Stores,
+    snapshot: &Snapshot,
+    start: u64,
+    end: u64,
+) -> Result<SizedReader> {
+    let store = stores.get(&snapshot.storage)?;
+    match store
+        .get_range(&snapshot_key(&snapshot.id), start, end)
+        .await?
+    {
+        Some(reader) => Ok(reader),
+        None => {
+            tracing::error!(
+                snapshot = %snapshot.id,
+                storage = %snapshot.storage,
+                "save snapshot is recorded but missing from its store"
+            );
+            Err(Error::NotFound)
+        }
+    }
+}
+
 pub struct NewSnapshot<'a> {
     pub user_id: &'a str,
     /// The paired client that uploaded it (`None`: restored on the web).
@@ -158,6 +183,25 @@ async fn store_inner(
     temp: &Path,
     new: NewSnapshot<'_>,
 ) -> Result<Stored> {
+    let received = check_received(temp, new.sha256).await?;
+    if let Some(head) = head(pool, new.user_id, new.game_id)
+        .await?
+        .filter(|head| head.sha256 == received.sha256)
+    {
+        return Ok(Stored::Unchanged(head));
+    }
+    commit(pool, config, stores, temp, &new, &received).await
+}
+
+/// A fully received upload that passed [`check_received`].
+pub struct Received {
+    pub size: u64,
+    pub sha256: String,
+}
+
+/// Check that the upload at `temp` is a non-empty zip whose SHA-256 is
+/// `expected` (what the client said it sent).
+pub async fn check_received(temp: &Path, expected: &str) -> Result<Received> {
     let (size, sha256, is_zip) = {
         let temp = temp.to_path_buf();
         tokio::task::spawn_blocking(move || hash_file(&temp))
@@ -167,24 +211,64 @@ async fn store_inner(
     if size == 0 || !is_zip {
         return Err(Error::bad_request("a save snapshot must be a zip file"));
     }
-    if !sha256.eq_ignore_ascii_case(new.sha256.trim()) {
+    if !sha256.eq_ignore_ascii_case(expected.trim()) {
         return Err(Error::bad_request(
-            "the snapshot doesn't match X-Ferric-Save-Sha256; upload it again",
+            "the snapshot doesn't match the SHA-256 sent with it; upload it again",
         ));
     }
+    Ok(Received { size, sha256 })
+}
 
-    let head: Option<Snapshot> = sqlx::query_as(AssertSqlSafe(format!(
+/// The cloud version: the newest undamaged snapshot.
+pub async fn head(pool: &SqlitePool, user_id: &str, game_id: &str) -> Result<Option<Snapshot>> {
+    Ok(sqlx::query_as(AssertSqlSafe(format!(
         "SELECT {SNAPSHOT_COLUMNS} FROM save_snapshots
          WHERE user_id = ? AND game_id = ? AND damaged = 0 ORDER BY seq DESC LIMIT 1"
     )))
-    .bind(new.user_id)
-    .bind(new.game_id)
+    .bind(user_id)
+    .bind(game_id)
     .fetch_optional(pool)
-    .await?;
-    if let Some(head) = head.filter(|head| head.sha256 == sha256) {
-        return Ok(Stored::Unchanged(head));
-    }
+    .await?)
+}
 
+/// Refusal of an upload based on saves the cloud has moved on from.
+pub fn conflict() -> Error {
+    Error::Conflict(
+        "the cloud has newer saves than the ones this device started from; \
+         ask the player which to keep"
+            .into(),
+    )
+}
+
+/// Would an upload of `sha256` on top of `parent_id` be refused as a
+/// conflict right now? (The insert in [`commit`] decides for good.)
+pub fn conflicts(
+    head: Option<&Snapshot>,
+    parent_id: Option<&str>,
+    force: bool,
+    sha256: &str,
+) -> bool {
+    match head {
+        _ if force => false,
+        Some(head) if head.sha256.eq_ignore_ascii_case(sha256) => false,
+        Some(head) => parent_id != Some(head.id.as_str()),
+        None => parent_id.is_some(),
+    }
+}
+
+/// Turn a checked upload at `temp` into a snapshot: quota, the object into
+/// the saves store, then the record (only if the cloud version is still the
+/// one the client started from, unless forced), then pruning. `temp` may be
+/// moved into the store; callers delete it afterwards if it's still there.
+pub async fn commit(
+    pool: &SqlitePool,
+    config: &Config,
+    stores: &Stores,
+    temp: &Path,
+    new: &NewSnapshot<'_>,
+    received: &Received,
+) -> Result<Stored> {
+    let (size, sha256) = (received.size, &received.sha256);
     check_quota(pool, config, new.user_id, new.game_id, size).await?;
 
     // The object goes in first (durably), then the record. A crash in
@@ -214,7 +298,7 @@ async fn store_inner(
     .bind(new.device_name)
     .bind(new.platform.as_str())
     .bind(size as i64)
-    .bind(&sha256)
+    .bind(sha256)
     .bind(now())
     .bind(store.id())
     .bind(new.force)
@@ -228,11 +312,7 @@ async fn store_inner(
         Ok(Some(snapshot)) => snapshot,
         Ok(None) => {
             store.delete(&key).await?;
-            return Err(Error::Conflict(
-                "the cloud has newer saves than the ones this device started from; \
-                 ask the player which to keep"
-                    .into(),
-            ));
+            return Err(conflict());
         }
         Err(error) => {
             let _ = store.delete(&key).await;
@@ -259,7 +339,7 @@ pub async fn usage(pool: &SqlitePool, user_id: &str) -> Result<u64> {
 
 /// Refuse a snapshot that would take the player over `saves.quota_mib`,
 /// counting the oldest snapshot it would push out of the history.
-async fn check_quota(
+pub async fn check_quota(
     pool: &SqlitePool,
     config: &Config,
     user_id: &str,

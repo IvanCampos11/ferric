@@ -39,7 +39,7 @@ Needs no token. Call it before pairing and on start-up:
   "version": "0.2.0",
   "api_version": 1,
   "min_client_version": "0.1.0",
-  "capabilities": ["library", "delta_updates", "packs", "playtime", "uploads", "cloud_saves"]
+  "capabilities": ["library", "delta_updates", "packs", "playtime", "uploads", "cloud_saves", "save_chunks"]
 }
 ```
 
@@ -50,7 +50,8 @@ Needs no token. Call it before pairing and on start-up:
 - `capabilities` lists the features this server offers right now. Turn a
   feature on only when its name is listed, and ignore names you don't know.
   Names never change meaning once released; new features add new names.
-  `cloud_saves` is missing when the admin switched saves off.
+  `cloud_saves` (and `save_chunks` with it) is missing when the admin
+  switched saves off.
 - A `404` here means an older Ferric server (0.2.0-rc.2 or earlier): assume
   `api_version` 1 and the features in `GET /me`.
 
@@ -62,6 +63,7 @@ Needs no token. Call it before pairing and on start-up:
 | `playtime` | `POST`/`GET /playtime` |
 | `uploads` | `/uploads` (admin clients) |
 | `cloud_saves` | `/games/{id}/saves`, `/saves/{id}` |
+| `save_chunks` | `/games/{id}/save-uploads`, `/save-uploads/{id}`, `Range` on `/saves/{id}` |
 
 ## 1. Pairing (signing a client in)
 
@@ -141,7 +143,7 @@ was disabled). Drop it and pair again.
   "server": {
     "version": "0.2.0",
     "api_version": 1,
-    "capabilities": ["library", "delta_updates", "packs", "playtime", "uploads", "cloud_saves"],
+    "capabilities": ["library", "delta_updates", "packs", "playtime", "uploads", "cloud_saves", "save_chunks"],
     "cloud_saves": true,
     "max_save_snapshot_bytes": 268435456
   }
@@ -692,6 +694,85 @@ Leave `parent` out if this device never synced. Responses:
 If the server is unreachable, remember that an upload is pending and do it
 before the next launch.
 
+### Large snapshots: uploading in pieces
+
+A reverse proxy or tunnel in front of the server often limits request bodies
+(around 100 MB) and how long a request may take (around 100 s), so a big
+snapshot sent in one request can fail with `413`, `502`, `504` or `524`
+before it reaches the server. When the server lists `save_chunks`, send
+large snapshots in pieces instead. It works on any size; Ferric Desktop uses
+it above 8 MiB.
+
+**1. Start**, declaring the whole zip:
+
+```
+POST /games/{game_id}/save-uploads
+```
+
+```json
+{ "platform": "windows", "parent": "save_…", "force": false,
+  "size": 104857600, "sha256": "<sha256 of the whole zip>" }
+```
+
+`parent` and `force` mean the same as on `POST /games/{id}/saves`. The
+server refuses straight away what it would refuse at the end: `409
+conflict` if the cloud version isn't `parent` (unless `force`), `400` over
+`max_snapshot_bytes`, `507` over the quota. `201`:
+
+```json
+{ "id": "saveupl_…", "game_id": "game_…", "platform": "windows",
+  "parent_id": "save_…", "force": false, "size": 104857600,
+  "sha256": "…", "received": 0, "chunk_size": 16777216,
+  "created_at": "…", "expires_at": "…" }
+```
+
+A device has one upload per game: starting another replaces the old one.
+
+**2. Send the pieces** in order, each at most `chunk_size` bytes:
+
+```
+PUT /save-uploads/{id}?offset={received}
+Content-Type: application/octet-stream
+
+<bytes offset .. offset+length of the zip>
+```
+
+`offset` must be exactly `received`. The answer is the upload's status with
+the new `received`. A `409` means the offset is wrong (for example, the
+previous piece arrived but its answer was lost): read `received` with
+`GET /save-uploads/{id}` and carry on from there. A piece that arrives
+incomplete is dropped (`400`), so sending it again is always safe. Pieces
+of one upload go one at a time.
+
+**3. Resume** after a dropped connection or a restart: keep `id`, the zip
+(or a way to rebuild exactly the same bytes) and its `sha256`.
+`GET /save-uploads/{id}` returns the status; send from `received`. A `404`
+means the upload expired or was replaced: start over. Uploads nothing
+arrived for in 2 days are deleted.
+
+**4. Finish** once `received` equals `size`:
+
+```
+POST /save-uploads/{id}/finish
+
+{ "force": false }
+```
+
+The body is optional; `force: true` replaces the cloud version even if the
+upload was started without it (the player chose this device's saves after
+a conflict). The server checks the zip and its SHA-256 and stores it
+exactly like `POST /games/{id}/saves`, with the same answers: `201` with
+the new snapshot, `200` if it's identical to the cloud version, `409
+conflict`, `507`. After a `409` or `507` the upload stays, so it can be
+finished again (with `force`, or once there's room) without sending it
+again. A `400` means the data was wrong (not a zip, a different SHA-256):
+the upload is deleted, start over.
+
+`DELETE /save-uploads/{id}` gives up an upload and deletes what arrived.
+
+Servers without `save_chunks` only take the single `POST`; if a proxy
+refuses that with `413`, the snapshot is too large for that setup.
+
 ### Resolving a conflict
 
 Like Steam, let the player choose. Show both sides: the local saves' newest
@@ -700,9 +781,15 @@ modification time and this device's name, against the cloud version's
 
 * **Use cloud**: back up the local save files first (for example, the last
   3 local backups), then `GET /saves/{cloud.id}`, check
-  `X-Ferric-Save-Sha256`, restore, and set `synced_id = cloud.id`.
+  `X-Ferric-Save-Sha256`, restore, and set `synced_id = cloud.id`. With
+  `save_chunks`, an interrupted download can resume: send
+  `Range: bytes={bytes so far}-` and append the `206` answer (`416` if the
+  offset is past the end). `X-Ferric-Save-Sha256` is always the hash of the
+  whole zip.
 * **Use local**: upload with `&force=true`, which replaces the cloud version
   whatever it is. The previous cloud version stays in history as a backup.
+  An upload in pieces that got the `409` is finished with
+  `{ "force": true }` instead.
 
 ### Other details
 

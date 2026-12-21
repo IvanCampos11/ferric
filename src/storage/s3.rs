@@ -10,7 +10,9 @@ use futures_util::{StreamExt, TryStreamExt};
 use object_store::aws::{AmazonS3, AmazonS3Builder};
 use object_store::path::Path as ObjectPath;
 use object_store::signer::Signer;
-use object_store::{ClientOptions, ObjectStore, ObjectStoreExt, PutPayload, WriteMultipart};
+use object_store::{
+    ClientOptions, GetOptions, ObjectStore, ObjectStoreExt, PutPayload, WriteMultipart,
+};
 use time::OffsetDateTime;
 use tokio::io::AsyncReadExt;
 use tokio_util::io::StreamReader;
@@ -172,6 +174,33 @@ impl S3Store {
         match self.client.get(&self.path(key)).await {
             Ok(result) => {
                 let length = result.meta.size;
+                let stream = result.into_stream().map_err(to_io);
+                Ok(Some(SizedReader::new(StreamReader::new(stream), length)))
+            }
+            Err(object_store::Error::NotFound { .. }) => Ok(None),
+            Err(error) => Err(to_io(error)),
+        }
+    }
+
+    pub async fn get_range(
+        &self,
+        key: &str,
+        start: u64,
+        end: u64,
+    ) -> io::Result<Option<SizedReader>> {
+        let options = GetOptions::default().with_range(Some(start..end));
+        match self.client.get_opts(&self.path(key), options).await {
+            Ok(result) => {
+                let length = result.range.end.saturating_sub(result.range.start);
+                if result.range.start != start || length != end - start {
+                    return Err(io::Error::new(
+                        io::ErrorKind::UnexpectedEof,
+                        format!(
+                            "asked for bytes {start}..{end}, got {}..{}",
+                            result.range.start, result.range.end
+                        ),
+                    ));
+                }
                 let stream = result.into_stream().map_err(to_io);
                 Ok(Some(SizedReader::new(StreamReader::new(stream), length)))
             }

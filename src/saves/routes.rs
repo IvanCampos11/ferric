@@ -9,7 +9,7 @@ use rocket::request::FlashMessage;
 use rocket::{get, post, routes, FromForm, Responder, Route, State};
 use rocket_dyn_templates::{context, Template};
 
-use super::api::{open_snapshot, SaveFile};
+use super::api::{open_snapshot, RangeHeader, SaveFile};
 use crate::auth::{AdminUser, CurrentUser};
 use crate::error::{Error, Result};
 use crate::state::AppState;
@@ -106,7 +106,12 @@ pub struct Download {
 }
 
 #[get("/saves/<id>/download")]
-pub async fn download(state: &State<AppState>, user: CurrentUser, id: &str) -> Result<Download> {
+pub async fn download(
+    state: &State<AppState>,
+    user: CurrentUser,
+    range: RangeHeader,
+    id: &str,
+) -> Result<Download> {
     ensure_enabled(state)?;
     let snapshot = visible_snapshot(state, &user, id).await?;
     let game = crate::library::get_game(&state.pool, &snapshot.game_id).await?;
@@ -117,7 +122,7 @@ pub async fn download(state: &State<AppState>, user: CurrentUser, id: &str) -> R
         ))
         .unwrap_or_default();
     Ok(Download {
-        file: open_snapshot(state, &snapshot).await?,
+        file: open_snapshot(state, &snapshot, &range).await?,
         // Slugs are [a-z0-9-], so the name needs no quoting or escaping.
         disposition: Header::new(
             "Content-Disposition",

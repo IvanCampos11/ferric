@@ -37,6 +37,10 @@ pub enum Capability {
     /// `/games/{id}/saves` and `/saves/{id}`. Only listed when switched on
     /// in the server config (`[saves] enabled`).
     CloudSaves,
+    /// Resumable snapshot uploads in pieces (`/games/{id}/save-uploads`,
+    /// `/save-uploads/{id}`) and `Range` on `/saves/{id}`. Listed with
+    /// `cloud_saves`.
+    SaveChunks,
 }
 
 /// Capabilities this server offers with `config`, in a stable order.
@@ -50,6 +54,7 @@ pub fn capabilities(config: &Config) -> Vec<Capability> {
     ];
     if config.saves.enabled {
         list.push(Capability::CloudSaves);
+        list.push(Capability::SaveChunks);
     }
     list
 }
@@ -91,9 +96,11 @@ mod tests {
         let mut config = Config::default();
         config.saves.enabled = true;
         assert!(capabilities(&config).contains(&Capability::CloudSaves));
+        assert!(capabilities(&config).contains(&Capability::SaveChunks));
         config.saves.enabled = false;
         let list = capabilities(&config);
         assert!(!list.contains(&Capability::CloudSaves));
+        assert!(!list.contains(&Capability::SaveChunks));
         assert!(list.contains(&Capability::Library));
     }
 
@@ -106,6 +113,7 @@ mod tests {
             Capability::Playtime,
             Capability::Uploads,
             Capability::CloudSaves,
+            Capability::SaveChunks,
         ])
         .unwrap();
         assert_eq!(
@@ -116,7 +124,8 @@ mod tests {
                 "packs",
                 "playtime",
                 "uploads",
-                "cloud_saves"
+                "cloud_saves",
+                "save_chunks"
             ])
         );
     }

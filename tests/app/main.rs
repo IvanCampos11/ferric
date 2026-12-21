@@ -16,6 +16,7 @@ mod notify;
 mod packs;
 mod pairing;
 mod playtime;
+mod save_chunks;
 mod save_history;
 mod saves;
 mod scan;

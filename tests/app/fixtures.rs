@@ -20,7 +20,7 @@ use ferric::library::manifest;
 use rocket::http::{ContentType, Header, Status};
 use serde_json::{json, Value};
 
-use super::{location, saves, uploads, TestApp};
+use super::{location, save_chunks, saves, uploads, TestApp};
 
 const UPDATE_ENV: &str = "FERRIC_UPDATE_FIXTURES";
 const FIXED_TIME: &str = "2026-01-01T00:00:00Z";
@@ -339,10 +339,30 @@ async fn upload_fixtures(fixtures: &mut Fixtures) {
     fixtures.add("upload_finished", status, Status::Ok, body);
 }
 
+/// Uploading a save snapshot in pieces.
+async fn save_chunk_fixtures(fixtures: &mut Fixtures) {
+    let app = TestApp::new().await;
+    let game_id = saves::setup(&app).await;
+    let token = app.pair_client("Desktop").await;
+    let bytes = saves::zip("a save sent in pieces");
+    let (status, started) = save_chunks::start(
+        &app,
+        &token,
+        &game_id,
+        json!({ "platform": "linux", "size": bytes.len(), "sha256": saves::sha(&bytes) }),
+    )
+    .await;
+    let id = started["id"].as_str().unwrap().to_string();
+    fixtures.add("save_upload_started", status, Status::Created, started);
+    let (status, body) = save_chunks::put(&app, &token, &id, 0, &bytes[..8]).await;
+    fixtures.add("save_upload_progress", status, Status::Ok, body);
+}
+
 #[rocket::async_test]
 async fn client_api_responses_match_the_fixtures() {
     let mut fixtures = Fixtures::default();
     player_fixtures(&mut fixtures).await;
     upload_fixtures(&mut fixtures).await;
+    save_chunk_fixtures(&mut fixtures).await;
     fixtures.finish();
 }
