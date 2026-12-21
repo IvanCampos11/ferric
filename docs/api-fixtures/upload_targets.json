@@ -1,0 +1,14 @@
+{
+  "games": [],
+  "layout": {
+    "chunk_size": 8,
+    "pack_size": 32,
+    "pack_threshold": 8
+  },
+  "libraries": [
+    {
+      "id": "main",
+      "storage": "library-main"
+    }
+  ]
+}
