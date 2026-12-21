@@ -153,7 +153,14 @@ def entry(pr, repo):
 
 
 def load_pr(repo, number):
-    raw = api(repo, f"/pulls/{number}")
+    """The PR, or None if the number is an issue (a commit subject like
+    "Fix thing (#13)" can point at the issue it closes)."""
+    try:
+        raw = api(repo, f"/pulls/{number}")
+    except urllib.error.HTTPError as e:
+        if e.code == 404:
+            return None
+        raise
     return {
         "number": number,
         "title": raw["title"].strip(),
@@ -261,7 +268,7 @@ def main():
         sys.exit("--tag vX.Y.Z[-rc.N] is required")
     prev = previous_tag(a.tag)
     numbers, direct = changes(prev, a.tag)
-    prs = [p for p in (load_pr(a.repo, n) for n in numbers) if p["merged"]]
+    prs = [p for p in (load_pr(a.repo, n) for n in numbers) if p and p["merged"]]
     prs = [p for p in prs if group_for(p["labels"]) != "skip"]
     print(render(a.tag, a.repo, prev, prs, direct))
 
