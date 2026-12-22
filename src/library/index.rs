@@ -154,6 +154,24 @@ pub async fn set_content_store(
             .execute(&mut *tx)
             .await?;
         insert_version_blobs(&mut tx, version_id, manifest).await?;
+        // Never serve a version from a store that lacks part of it (e.g. an
+        // integrity check forgot a damaged blob while it was being copied).
+        let missing: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM version_blobs vb
+             WHERE vb.version_id = ?
+               AND NOT EXISTS (SELECT 1 FROM blobs b WHERE b.store = ? AND b.hash = vb.hash)",
+        )
+        .bind(version_id)
+        .bind(store)
+        .fetch_one(&mut *tx)
+        .await?;
+        if missing > 0 {
+            tx.rollback().await?;
+            return Err(Error::Conflict(format!(
+                "{missing} chunk(s) or pack(s) of this version went missing from storage \
+                 {store:?} while it was copied there; it will be copied again"
+            )));
+        }
     }
     tx.commit().await?;
     Ok(switched)

@@ -151,6 +151,39 @@ async fn folder_versions_are_copied_into_the_library_store() {
         .execute(&app.pool)
         .await
         .unwrap();
+
+    // A blob something still uses is never removed, even when asked for
+    // directly (the garbage list may be out of date by then).
+    let store = app.stores().get("disk2").unwrap();
+    let used: String =
+        sqlx::query_scalar("SELECT hash FROM version_blobs WHERE version_id = ? LIMIT 1")
+            .bind(&v2.id)
+            .fetch_one(&app.pool)
+            .await
+            .unwrap();
+    assert!(
+        !ferric::library::content::remove_if_unused(&app.pool, &store, &used)
+            .await
+            .unwrap()
+    );
+
+    // Nor is one a copy into the store is relying on (pinned).
+    let unused: String = sqlx::query_scalar(
+        "SELECT hash FROM blobs WHERE hash NOT IN (SELECT hash FROM version_blobs)",
+    )
+    .fetch_one(&app.pool)
+    .await
+    .unwrap();
+    let pin = ferric::library::content::pin_blobs("disk2", [unused.clone()].into()).await;
+    assert_eq!(
+        ferric::library::content::collect_garbage(&app.pool, &app.stores())
+            .await
+            .unwrap(),
+        0,
+        "pinned"
+    );
+    drop(pin);
+
     let removed = ferric::library::content::collect_garbage(&app.pool, &app.stores())
         .await
         .unwrap();
