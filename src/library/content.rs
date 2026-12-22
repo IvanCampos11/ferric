@@ -304,6 +304,17 @@ pub async fn ingest(
     let store = stores.library(&game.library_id)?.clone();
     let (build, manifest) = super::load_manifest_with_build(pool, version_id).await?;
 
+    // Until the version is switched over, nothing in the database says it
+    // needs the blobs the store already has: keep the cleanup off them.
+    let _pin = pin_blobs(
+        store.id(),
+        manifest
+            .blobs()
+            .iter()
+            .map(|(hash, _)| hash.to_string())
+            .collect(),
+    )
+    .await;
     let result = copy_into(pool, config, &store, &game, &version, &manifest).await;
     match result {
         Ok(copied) => {
@@ -338,6 +349,7 @@ async fn copy_into(
 ) -> Result<usize> {
     let blobs = manifest.blobs();
     let hashes: Vec<&str> = blobs.iter().map(|(hash, _)| *hash).collect();
+    // The caller has pinned these, so the ones we skip stay.
     let mut have = present(pool, store.id(), &hashes).await?;
     let needed: u64 = blobs
         .iter()
@@ -372,6 +384,7 @@ async fn copy_into(
             if hex::encode(Sha256::digest(&bytes)) != *hash {
                 return Err(stale());
             }
+            let _writing = writing_blob().await;
             store.put_bytes(&blob_key(hash), Bytes::from(bytes)).await?;
             record_blob(pool, store.id(), hash, length).await?;
             have.insert(hash.clone());
@@ -391,6 +404,7 @@ async fn copy_into(
         if hex::encode(Sha256::digest(&bytes)) != pack.sha256 {
             return Err(stale());
         }
+        let _writing = writing_blob().await;
         store
             .put_bytes(&blob_key(&pack.sha256), Bytes::from(bytes))
             .await?;
@@ -428,19 +442,21 @@ pub async fn versions_to_ingest(
     Ok(ids)
 }
 
-/// Remove blobs that no version served from that store and no unfinished
-/// upload into it needs, once they're over a day old. Returns how many.
-pub async fn collect_garbage(pool: &SqlitePool, stores: &Stores) -> Result<usize> {
-    let garbage: Vec<(String, String)> = sqlx::query_as(
-        "SELECT b.store, b.hash FROM blobs b
-         WHERE b.created_at < ?
-           AND NOT EXISTS (
+/// A blob is unused in a store when no version served from that store
+/// and no unfinished upload into it needs it.
+const UNUSED: &str = "NOT EXISTS (
                SELECT 1 FROM version_blobs vb JOIN game_versions v ON v.id = vb.version_id
                WHERE vb.hash = b.hash AND v.content_store = b.store)
            AND NOT EXISTS (
                SELECT 1 FROM upload_blobs ub JOIN uploads u ON u.id = ub.upload_id
-               WHERE ub.hash = b.hash AND u.store = b.store)",
-    )
+               WHERE ub.hash = b.hash AND u.store = b.store)";
+
+/// Remove blobs that no version served from that store and no unfinished
+/// upload into it needs, once they're over a day old. Returns how many.
+pub async fn collect_garbage(pool: &SqlitePool, stores: &Stores) -> Result<usize> {
+    let garbage: Vec<(String, String)> = sqlx::query_as(AssertSqlSafe(format!(
+        "SELECT b.store, b.hash FROM blobs b WHERE b.created_at < ? AND {UNUSED}"
+    )))
     .bind(now() - GARBAGE_GRACE)
     .fetch_all(pool)
     .await?;
@@ -454,20 +470,99 @@ pub async fn collect_garbage(pool: &SqlitePool, stores: &Stores) -> Result<usize
                 continue;
             }
         };
-        // Forget it first: an object without a record is harmless, a record
-        // without its object is not.
-        sqlx::query("DELETE FROM blobs WHERE store = ? AND hash = ?")
-            .bind(&store_id)
-            .bind(&hash)
-            .execute(pool)
-            .await?;
-        store.delete(&blob_key(&hash)).await?;
-        removed += 1;
+        if remove_if_unused(pool, &store, &hash).await? {
+            removed += 1;
+        }
     }
     if removed > 0 {
         tracing::info!(removed, "removed unused game data from storage");
     }
     Ok(removed)
+}
+
+/// Remove one blob from a store if nothing needs it *now*: the list of
+/// garbage may be minutes old, and a new version, upload or copy may have
+/// started using the blob since. True if it was removed.
+pub async fn remove_if_unused(pool: &SqlitePool, store: &Store, hash: &str) -> Result<bool> {
+    // No blob is written or pinned while this runs (see `gate`).
+    let _gate = gate().write().await;
+    if is_pinned(store.id(), hash) {
+        return Ok(false);
+    }
+    // Forget it first, in the same statement as the check: an object
+    // without a record is harmless, a record without its object is not.
+    let forgotten = sqlx::query(AssertSqlSafe(format!(
+        "DELETE FROM blobs AS b WHERE b.store = ? AND b.hash = ? AND {UNUSED}"
+    )))
+    .bind(store.id())
+    .bind(hash)
+    .execute(pool)
+    .await?
+    .rows_affected();
+    if forgotten == 0 {
+        return Ok(false);
+    }
+    store.delete(&blob_key(hash)).await?;
+    Ok(true)
+}
+
+/// Writing a blob (object, then record) and removing one (record, then
+/// object) must not interleave: a blob written again just as the cleanup
+/// removes it would end up recorded but gone. Writers share the gate; the
+/// cleanup takes it alone, one blob at a time.
+fn gate() -> &'static tokio::sync::RwLock<()> {
+    static GATE: tokio::sync::RwLock<()> = tokio::sync::RwLock::const_new(());
+    &GATE
+}
+
+/// Hold while writing a blob and recording it.
+pub async fn writing_blob() -> tokio::sync::RwLockReadGuard<'static, ()> {
+    gate().read().await
+}
+
+type Pins = std::collections::HashMap<u64, (String, std::sync::Arc<HashSet<String>>)>;
+
+fn pins() -> &'static std::sync::Mutex<Pins> {
+    static PINS: std::sync::OnceLock<std::sync::Mutex<Pins>> = std::sync::OnceLock::new();
+    PINS.get_or_init(Default::default)
+}
+
+fn is_pinned(store: &str, hash: &str) -> bool {
+    pins()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .values()
+        .any(|(pinned_store, hashes)| pinned_store == store && hashes.contains(hash))
+}
+
+/// Blobs a copy into a store relies on while it runs. The copy skips blobs
+/// the store already has, so the cleanup must leave those alone until the
+/// version that needs them is recorded. Unpinned when dropped.
+pub struct BlobPin {
+    id: u64,
+}
+
+impl Drop for BlobPin {
+    fn drop(&mut self) {
+        pins()
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .remove(&self.id);
+    }
+}
+
+/// Pin `hashes` in `store` (see [`BlobPin`]). Pin before checking which
+/// blobs the store has.
+pub async fn pin_blobs(store: &str, hashes: HashSet<String>) -> BlobPin {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let id = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    // Not while the cleanup is between its check and the delete.
+    let _gate = gate().read().await;
+    pins()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .insert(id, (store.to_string(), std::sync::Arc::new(hashes)));
+    BlobPin { id }
 }
 
 #[cfg(test)]
