@@ -523,8 +523,8 @@ pub struct Migrated {
 }
 
 /// Move every snapshot that isn't in the configured `[saves] storage` into
-/// it, checking each copy's SHA-256 before switching the record over and
-/// deleting the original.
+/// it, checking the original's SHA-256 and reading the copy back from the
+/// target before switching the record over and deleting the original.
 pub async fn migrate(pool: &SqlitePool, config: &Config, stores: &Stores) -> Result<Migrated> {
     let target = stores.saves();
     let pending: Vec<Snapshot> = sqlx::query_as(AssertSqlSafe(format!(
@@ -583,7 +583,8 @@ async fn move_snapshot(
                 source.id()
             )));
         }
-        target.put_file(&key, &temp).await
+        target.put_file(&key, &temp).await?;
+        crate::storage::verify_copy(&target, &key, &snapshot.sha256).await
     }
     .await;
     let _ = tokio::fs::remove_file(&temp).await;

@@ -252,3 +252,35 @@ async fn export_copies_everything_and_flags_damage() {
     .unwrap();
     assert_eq!(report.problems.len(), 1, "{:?}", report.problems);
 }
+
+#[rocket::async_test]
+async fn copies_are_read_back_before_originals_go() {
+    let app = TestApp::new().await;
+    let store = app.stores().get(ferric::storage::LOCAL).unwrap();
+    let bytes = zip("a save");
+    let sha = hex::encode(<sha2::Sha256 as sha2::Digest>::digest(&bytes));
+    store
+        .put_bytes("saves/save_x.zip", bytes.into())
+        .await
+        .unwrap();
+    ferric::storage::verify_copy(&store, "saves/save_x.zip", &sha)
+        .await
+        .unwrap();
+
+    // Different bytes, or nothing at all: the original must be kept.
+    store
+        .put_bytes("saves/save_x.zip", zip("other").into())
+        .await
+        .unwrap();
+    assert!(
+        ferric::storage::verify_copy(&store, "saves/save_x.zip", &sha)
+            .await
+            .is_err()
+    );
+    store.delete("saves/save_x.zip").await.unwrap();
+    assert!(
+        ferric::storage::verify_copy(&store, "saves/save_x.zip", &sha)
+            .await
+            .is_err()
+    );
+}
