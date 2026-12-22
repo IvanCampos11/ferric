@@ -252,3 +252,32 @@ async fn export_copies_everything_and_flags_damage() {
     .unwrap();
     assert_eq!(report.problems.len(), 1, "{:?}", report.problems);
 }
+
+#[rocket::async_test]
+async fn a_store_holding_data_is_not_pointed_elsewhere() {
+    let app = TestApp::new().await;
+    let game_id = setup(&app).await;
+    let token = app.pair_client("PC").await;
+    let (status, _) = upload(&app, &token, &game_id, "", &zip("kept")).await;
+    assert_eq!(status, Status::Created);
+
+    // Same id, same place: fine. Same id, somewhere empty: refused.
+    let same = ferric::storage::build(
+        &disk(ferric::storage::LOCAL, &app.config().data_dir),
+        ferric::storage::Origin::Admin,
+    )
+    .unwrap();
+    ferric::storage::settings::check_same_data(&app.pool, &same)
+        .await
+        .unwrap();
+    let elsewhere = TempDir::new().unwrap();
+    let moved = ferric::storage::build(
+        &disk(ferric::storage::LOCAL, elsewhere.path()),
+        ferric::storage::Origin::Admin,
+    )
+    .unwrap();
+    let error = ferric::storage::settings::check_same_data(&app.pool, &moved)
+        .await
+        .unwrap_err();
+    assert!(error.to_string().contains("already holds data"), "{error}");
+}

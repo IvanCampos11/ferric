@@ -453,6 +453,9 @@ async fn save_s3(
             "the bucket didn't answer within 30 seconds, so nothing was saved; check the endpoint",
         )),
     }
+    if existing.is_some() {
+        settings::check_same_data(&state.pool, &store).await?;
+    }
 
     settings::save_backend(
         &state.pool,
