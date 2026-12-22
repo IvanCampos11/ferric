@@ -329,6 +329,14 @@ refused with `507 Insufficient Storage`, rather than filling the disk the
 database lives on. Each player gets `saves.quota_mib` (2 GiB) of cloud
 saves, shown on their account page.
 
+**Deleted cloud saves are kept for 30 days.** Snapshots pruned past
+`saves.keep`, deleted by a player, or removed with their game or player
+are gone from Ferric at once, but their files stay in the store for 30
+days before the hourly cleanup removes them, so restoring a database
+backup from that window brings them back complete. Files that no record
+knows about (e.g. saves made after the backup you restored, or another
+server's files in a shared bucket) are never deleted automatically.
+
 **Protect the bucket too.** A leaked key, a mistake or a bug can delete
 objects. Turn on object versioning with a lifecycle rule that keeps old
 versions for 30 days, so deleted or overwritten objects can be brought

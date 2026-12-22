@@ -14,6 +14,7 @@ mod body;
 mod local;
 mod s3;
 pub mod settings;
+mod verify;
 
 use std::collections::HashMap;
 use std::path::Path;
@@ -23,6 +24,7 @@ use bytes::Bytes;
 use time::OffsetDateTime;
 
 pub use body::SizedReader;
+pub use verify::verify_copy;
 
 use crate::config::{Config, StorageConfig, StorageKind};
 use crate::error::{Error, Result};

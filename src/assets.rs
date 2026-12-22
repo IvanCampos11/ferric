@@ -112,8 +112,9 @@ pub struct Migrated {
     pub failed: usize,
 }
 
-/// Move every artwork file in use into the `[artwork]` store, checking each
-/// copy against its name (which is its SHA-256) before deleting the original.
+/// Move every artwork file in use into the `[artwork]` store, checking the
+/// original against its name (which is its SHA-256) and reading the copy
+/// back from the target before deleting the original.
 pub async fn migrate(pool: &SqlitePool, stores: &Stores) -> Result<Migrated> {
     let names: Vec<String> = sqlx::query_scalar(
         "SELECT cover_image FROM games WHERE cover_image IS NOT NULL
@@ -139,12 +140,18 @@ pub async fn migrate(pool: &SqlitePool, stores: &Stores) -> Result<Migrated> {
             found = true;
             let mut bytes = Vec::new();
             reader.read_to_end(&mut bytes).await?;
-            if name.split('.').next() != Some(hex::encode(Sha256::digest(&bytes)).as_str()) {
+            let hash = name.split('.').next().unwrap_or_default();
+            if hash != hex::encode(Sha256::digest(&bytes)) {
                 tracing::error!(%name, storage = %source.id(), "artwork doesn't match its hash; left where it is");
                 report.failed += 1;
                 break;
             }
             target.put_bytes(&key(name), Bytes::from(bytes)).await?;
+            if let Err(error) = crate::storage::verify_copy(&target, &key(name), hash).await {
+                tracing::error!(%name, storage = %target.id(), %error, "artwork copy didn't check out; original kept");
+                report.failed += 1;
+                break;
+            }
             source.delete(&key(name)).await?;
             report.moved += 1;
             break;

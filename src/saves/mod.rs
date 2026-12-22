@@ -13,11 +13,14 @@
 
 pub mod api;
 pub mod chunked;
+mod deleted;
 pub mod history;
 pub mod routes;
 
+use deleted::log_deleted;
+pub use deleted::{delete_all, remove_deleted, sweep, KEEP_DELETED_DAYS};
+
 use sqlx::AssertSqlSafe;
-use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -32,10 +35,6 @@ use crate::error::{Error, Result};
 use crate::library::Platform;
 use crate::storage::{SizedReader, Stores};
 use crate::util::{new_id, now, short_suffix};
-
-/// Objects younger than this are never treated as orphans: an upload puts
-/// its object in place a moment before recording it in the database.
-const ORPHAN_GRACE: Duration = Duration::from_secs(3600);
 
 #[derive(Debug, Clone, Serialize, FromRow)]
 pub struct Snapshot {
@@ -323,7 +322,7 @@ pub async fn commit(
         }
     };
 
-    prune(pool, config, stores, new.user_id, new.game_id).await?;
+    prune(pool, config, new.user_id, new.game_id).await?;
     Ok(Stored::Created(snapshot))
 }
 
@@ -401,13 +400,7 @@ fn hash_file(path: &Path) -> std::io::Result<(u64, String, bool)> {
 }
 
 /// Keep only the newest `saves.keep` snapshots for a player and game.
-async fn prune(
-    pool: &SqlitePool,
-    config: &Config,
-    stores: &Stores,
-    user_id: &str,
-    game_id: &str,
-) -> Result<()> {
+async fn prune(pool: &SqlitePool, config: &Config, user_id: &str, game_id: &str) -> Result<()> {
     let removed: Vec<(String, String)> = sqlx::query_as(
         "DELETE FROM save_snapshots
          WHERE user_id = ?1 AND game_id = ?2 AND seq NOT IN (
@@ -420,80 +413,8 @@ async fn prune(
     .bind(i64::from(config.saves.keep))
     .fetch_all(pool)
     .await?;
-    remove_objects(stores, &removed).await;
-    Ok(())
-}
-
-/// Delete every snapshot a player has for a game.
-pub async fn delete_all(
-    pool: &SqlitePool,
-    stores: &Stores,
-    user_id: &str,
-    game_id: &str,
-) -> Result<usize> {
-    let removed: Vec<(String, String)> = sqlx::query_as(
-        "DELETE FROM save_snapshots WHERE user_id = ? AND game_id = ? RETURNING id, storage",
-    )
-    .bind(user_id)
-    .bind(game_id)
-    .fetch_all(pool)
-    .await?;
-    remove_objects(stores, &removed).await;
-    Ok(removed.len())
-}
-
-/// Best effort: anything left behind is caught by the sweep.
-async fn remove_objects(stores: &Stores, removed: &[(String, String)]) {
-    for (id, storage) in removed {
-        let result = match stores.get(storage) {
-            Ok(store) => store.delete(&snapshot_key(id)).await,
-            Err(error) => Err(error),
-        };
-        if let Err(error) = result {
-            tracing::warn!(%id, %error, "couldn't delete save snapshot");
-        }
-    }
-}
-
-/// Delete snapshot objects no record refers to (their game or player was
-/// deleted, or an upload crashed half-way) in every store, and stale
-/// temporary files. Objects younger than an hour are left alone, so an
-/// upload that is just being recorded is never mistaken for an orphan.
-pub async fn sweep(pool: &SqlitePool, config: &Config, stores: &Stores) -> Result<()> {
-    let live: HashSet<(String, String)> =
-        sqlx::query_as::<_, (String, String)>("SELECT storage, id FROM save_snapshots")
-            .fetch_all(pool)
-            .await?
-            .into_iter()
-            .collect();
-    let cutoff = now() - ORPHAN_GRACE;
-    for store in stores.all() {
-        let objects = match store.list("saves/").await {
-            Ok(objects) => objects,
-            Err(error) => {
-                tracing::warn!(%error, "couldn't list saves for cleanup");
-                continue;
-            }
-        };
-        for object in objects {
-            let Some(id) = object
-                .key
-                .strip_prefix("saves/")
-                .and_then(|name| name.strip_suffix(".zip"))
-            else {
-                continue;
-            };
-            let recorded = live.contains(&(store.id().to_string(), id.to_string()));
-            if !recorded && object.modified < cutoff {
-                tracing::info!(storage = %store.id(), %id, "removing orphaned save snapshot");
-                store.delete(&object.key).await?;
-            }
-        }
-        store
-            .remove_stale_temp_files(Duration::from_secs(24 * 3600))
-            .await?;
-    }
-    remove_stale_files(&config.temp_dir(), Duration::from_secs(24 * 3600)).await;
+    // Their files stay for KEEP_DELETED_DAYS (see `sweep`).
+    log_deleted(&removed);
     Ok(())
 }
 
@@ -523,8 +444,8 @@ pub struct Migrated {
 }
 
 /// Move every snapshot that isn't in the configured `[saves] storage` into
-/// it, checking each copy's SHA-256 before switching the record over and
-/// deleting the original.
+/// it, checking the original's SHA-256 and reading the copy back from the
+/// target before switching the record over and deleting the original.
 pub async fn migrate(pool: &SqlitePool, config: &Config, stores: &Stores) -> Result<Migrated> {
     let target = stores.saves();
     let pending: Vec<Snapshot> = sqlx::query_as(AssertSqlSafe(format!(
@@ -583,7 +504,8 @@ async fn move_snapshot(
                 source.id()
             )));
         }
-        target.put_file(&key, &temp).await
+        target.put_file(&key, &temp).await?;
+        crate::storage::verify_copy(&target, &key, &snapshot.sha256).await
     }
     .await;
     let _ = tokio::fs::remove_file(&temp).await;
