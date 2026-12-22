@@ -188,6 +188,7 @@ pub async fn overview(
             },
         });
     }
+    attention.extend(backup_attention(state));
     let last_scan = state
         .last_scan
         .read()
@@ -251,4 +252,31 @@ pub async fn overview(
             flash: flash_view(flash),
         },
     ))
+}
+
+/// Database backups that wouldn't survive losing this server's disk.
+fn backup_attention(state: &AppState) -> Option<Attention> {
+    let (level, title, detail) = if state.config.backup.interval_hours == 0 {
+        (
+            "error",
+            "Automatic database backups are off",
+            "Without them, a dead disk loses every account, game record and cloud save \
+             history. Set [backup] interval_hours and send backups to an S3 bucket.",
+        )
+    } else if state.stores.backups().id() == crate::storage::LOCAL {
+        (
+            "warning",
+            "Database backups stay on this server",
+            "They sit next to the database, so a dead disk takes both. Add an S3 bucket \
+             (or a folder on another disk) and choose it for backups.",
+        )
+    } else {
+        return None;
+    };
+    Some(Attention {
+        level,
+        title: title.into(),
+        detail: Some(detail.into()),
+        href: "/admin/storage".into(),
+    })
 }

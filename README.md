@@ -63,6 +63,15 @@ WARN ferric: no users exist yet. Create the admin account here (valid 24h): http
 Alternatively, create the admin account from the CLI with
 `ferric user create alice --admin`.
 
+**Then add a bucket (recommended).** Out of the box everything (database,
+cloud saves, artwork, backups) sits in the data folder, so one dead disk
+takes all of it. Under **Admin → Storage**, *Add S3 storage* (Backblaze B2,
+Cloudflare R2, Wasabi, AWS, MinIO, Garage, …) and choose it for cloud saves,
+artwork and backups. The overview reminds you while backups still stay on
+the server. Keeping everything in folders is fine too, e.g. on a NAS
+(Unraid, TrueNAS) that backs them up itself; see
+[Storage and backups](#storage-and-backups).
+
 ### Docker
 
 ```sh
@@ -261,6 +270,12 @@ Ferric keeps game files, cloud saves, artwork and database backups in
 *stores*: the built-in `local` store (the data folder), extra folders, or
 S3-compatible buckets.
 
+**Recommended: a bucket for cloud saves, artwork and backups.** Then the
+server's disk only holds the database and game folders, and the database
+backups are somewhere else. Local folders stay fully supported (a NAS with
+its own backups, a second disk, a LAN MinIO); just make sure backups end up
+on a different disk than the database.
+
 **The easy way: the admin page.** Under **Admin → Storage**, *Add S3 storage*
 takes the endpoint, bucket and access key (with examples for Backblaze B2,
 Cloudflare R2 and Wasabi), writes a test file before saving anything, and
@@ -321,6 +336,13 @@ days before the hourly cleanup removes them, so restoring a database
 backup from that window brings them back complete. Files that no record
 knows about (e.g. saves made after the backup you restored, or another
 server's files in a shared bucket) are never deleted automatically.
+
+**Protect the bucket too.** A leaked key, a mistake or a bug can delete
+objects. Turn on object versioning with a lifecycle rule that keeps old
+versions for 30 days, so deleted or overwritten objects can be brought
+back (on Backblaze B2 every bucket keeps versions; pick *Lifecycle settings
+→ Keep prior versions for this number of days* so they don't pile up
+forever), and use an application key limited to this bucket.
 
 **If a bucket is down**, only what lives there is affected: clients get
 `503 storage_unavailable` and retry later, and everything else keeps
