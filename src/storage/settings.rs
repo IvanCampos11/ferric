@@ -211,3 +211,38 @@ pub async fn uses(pool: &SqlitePool, stores: &super::Stores, id: &str) -> Result
     }
     Ok(uses)
 }
+
+/// Before saving new settings for a store that already holds data: make
+/// sure the new location (bucket, prefix, endpoint) has a sample of what's
+/// recorded there. Pointing a store elsewhere by mistake would make every
+/// record in it dangle, and an integrity check would then hide the versions
+/// and saves that need it.
+pub async fn check_same_data(pool: &SqlitePool, store: &super::Store) -> Result<()> {
+    let blobs: Vec<String> = sqlx::query_scalar(
+        "SELECT hash FROM blobs WHERE store = ? ORDER BY created_at DESC LIMIT 3",
+    )
+    .bind(store.id())
+    .fetch_all(pool)
+    .await?;
+    let snapshots: Vec<String> = sqlx::query_scalar(
+        "SELECT id FROM save_snapshots WHERE storage = ? ORDER BY seq DESC LIMIT 3",
+    )
+    .bind(store.id())
+    .fetch_all(pool)
+    .await?;
+    let keys = blobs
+        .iter()
+        .map(|hash| crate::library::content::blob_key(hash))
+        .chain(snapshots.iter().map(|id| crate::saves::snapshot_key(id)));
+    for key in keys {
+        if !store.exists(&key).await? {
+            return Err(Error::bad_request(format!(
+                "storage {:?} already holds data, but {key} isn't at the new location, so \
+                 nothing was saved. To move to another bucket, copy everything over first \
+                 (or add the new bucket as a separate storage and move the data there)",
+                store.id()
+            )));
+        }
+    }
+    Ok(())
+}
