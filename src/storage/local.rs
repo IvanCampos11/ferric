@@ -213,7 +213,7 @@ fn prepare(target: &Path) -> io::Result<PathBuf> {
     let parent = target
         .parent()
         .ok_or_else(|| io::Error::other("object has no parent folder"))?;
-    std::fs::create_dir_all(parent)?;
+    create_dirs_durably(parent)?;
     let name = target
         .file_name()
         .and_then(|name| name.to_str())
@@ -222,6 +222,29 @@ fn prepare(target: &Path) -> io::Result<PathBuf> {
         ".{name}.{}{TEMP_SUFFIX}",
         crate::util::short_suffix()
     )))
+}
+
+/// `create_dir_all`, but every folder it creates is flushed into its parent:
+/// otherwise a power cut could lose a new folder (e.g. `blobs/ab`) together
+/// with the objects already committed inside it.
+fn create_dirs_durably(dir: &Path) -> io::Result<()> {
+    if dir.is_dir() {
+        return Ok(());
+    }
+    if let Some(parent) = dir.parent() {
+        create_dirs_durably(parent)?;
+    }
+    match std::fs::create_dir(dir) {
+        Ok(()) => {}
+        // Created meanwhile by another write.
+        Err(error) if error.kind() == io::ErrorKind::AlreadyExists && dir.is_dir() => return Ok(()),
+        Err(error) => return Err(error),
+    }
+    #[cfg(unix)]
+    if let Some(parent) = dir.parent() {
+        std::fs::File::open(parent)?.sync_all()?;
+    }
+    Ok(())
 }
 
 /// Flush the temporary file, move it into place and flush the folder, so
@@ -289,6 +312,13 @@ mod tests {
             .collect();
         keys.sort();
         assert_eq!(keys, vec!["saves/a.zip", "saves/b.zip"]);
+
+        // Nested folders are created as needed.
+        store
+            .put_bytes("blobs/ab/cd/e", Bytes::from_static(b"deep"))
+            .await
+            .unwrap();
+        assert!(dir.path().join("blobs/ab/cd/e").is_file());
 
         store.delete("saves/a.zip").await.unwrap();
         store.delete("saves/a.zip").await.unwrap(); // idempotent

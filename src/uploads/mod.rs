@@ -566,8 +566,10 @@ async fn put_blob_inner(
 
     let store = state.stores.get(&upload.store)?;
     store.ensure_room(size, state.config.server.min_free_mib)?;
+    let writing = content::writing_blob().await;
     store.put_file(&blob_key(hash), temp).await?;
     content::record_blob(&state.pool, store.id(), hash, size).await?;
+    drop(writing);
     sqlx::query("UPDATE uploads SET updated_at = ? WHERE id = ?")
         .bind(now())
         .bind(&upload.id)
