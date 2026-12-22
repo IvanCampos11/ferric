@@ -163,7 +163,7 @@ async fn damaged_game_data_in_a_store_is_restored_by_reindexing() {
         .await
         .unwrap();
     assert!(version.damaged);
-    assert!(!blob.path().exists(), "the bad copy is removed");
+    assert!(blob.path().exists(), "left in place until it's replaced");
 
     // Still reported (and hidden) on the next run.
     check(&app).await;
@@ -187,4 +187,52 @@ async fn damaged_game_data_in_a_store_is_restored_by_reindexing() {
     }
     let report = check(&app).await;
     assert_eq!(report.problems, 0, "{:?}", issue_kinds(&app).await);
+}
+
+#[rocket::async_test]
+async fn a_store_that_looks_emptied_is_reported_not_forgotten() {
+    // E.g. a disk that isn't mounted, or a bucket prefix changed by mistake.
+    let store_dir = tempfile::tempdir().unwrap();
+    let store_path = store_dir.path().join("store");
+    let app = TestApp::with_config(|config| {
+        config.manifest_layout = layout();
+        config.storage.push(disk("disk2", &store_path));
+        config.libraries[0].storage = Some("disk2".into());
+    })
+    .await;
+    app.user("admin", true).await;
+    app.login("admin").await;
+    let token = app.pair_client("PC").await;
+    write_version(&app, "v1", GAME);
+    app.post_form("/admin/scan", &[]).await;
+    let v1 = version_named(&app, "v1").await;
+    assert_eq!(v1.content_store.as_deref(), Some("disk2"));
+    let blobs_before: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM blobs")
+        .fetch_one(&app.pool)
+        .await
+        .unwrap();
+    assert!(blobs_before >= 2, "{blobs_before}");
+
+    let away = store_dir.path().join("unmounted");
+    std::fs::rename(&store_path, &away).unwrap();
+    check(&app).await;
+    assert_eq!(issue_kinds(&app).await, ["store"]);
+    let blobs_after: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM blobs")
+        .fetch_one(&app.pool)
+        .await
+        .unwrap();
+    assert_eq!(blobs_after, blobs_before, "nothing forgotten");
+    let version = ferric::library::get_version(&app.pool, &v1.id)
+        .await
+        .unwrap();
+    assert!(!version.damaged, "nothing hidden");
+
+    // Back in place: all fine again, nothing to re-upload.
+    std::fs::rename(&away, &store_path).unwrap();
+    let report = check(&app).await;
+    assert_eq!(report.problems, 0, "{:?}", issue_kinds(&app).await);
+    let downloaded = download(&app, &token, &v1.id).await;
+    for (path, bytes) in GAME {
+        assert_eq!(downloaded[*path], *bytes, "{path}");
+    }
 }
