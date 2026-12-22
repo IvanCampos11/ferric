@@ -6,6 +6,10 @@ services:
       - "8080:8080"
     environment:
       FERRIC_CONFIG: /etc/ferric/ferric.toml
+      # Credentials for a [[storage]] bucket with id = "b2" (recommended for
+      # saves, artwork and backups; buckets can also be added on the admin page):
+      # FERRIC_STORAGE_B2_ACCESS_KEY_ID: "..."
+      # FERRIC_STORAGE_B2_SECRET_ACCESS_KEY: "..."
     volumes:
       - ./ferric.toml:/etc/ferric/ferric.toml:ro
       - ferric-data:/var/lib/ferric

@@ -252,3 +252,41 @@ async fn export_copies_everything_and_flags_damage() {
     .unwrap();
     assert_eq!(report.problems.len(), 1, "{:?}", report.problems);
 }
+
+#[rocket::async_test]
+async fn the_overview_asks_for_backups_off_this_disk() {
+    // Off (as in tests by default).
+    let app = TestApp::new().await;
+    app.user("admin", true).await;
+    app.login("admin").await;
+    let (_, page) = app.get_text("/admin").await;
+    assert!(
+        page.contains("Automatic database backups are off"),
+        "{page}"
+    );
+
+    // On, but next to the database.
+    let app = TestApp::with_config(|config| config.backup.interval_hours = 24).await;
+    app.user("admin", true).await;
+    app.login("admin").await;
+    let (_, page) = app.get_text("/admin").await;
+    assert!(
+        page.contains("Database backups stay on this server"),
+        "{page}"
+    );
+
+    // Somewhere else: nothing to say.
+    let second = TempDir::new().unwrap();
+    let path = second.path().to_path_buf();
+    let app = TestApp::with_config(|config| {
+        config.backup.interval_hours = 24;
+        config.storage.push(disk("disk2", &path));
+        config.backup.storage = "disk2".into();
+    })
+    .await;
+    app.user("admin", true).await;
+    app.login("admin").await;
+    let (_, page) = app.get_text("/admin").await;
+    assert!(!page.contains("Database backups stay on this server"));
+    assert!(!page.contains("Automatic database backups are off"));
+}

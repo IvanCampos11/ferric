@@ -49,7 +49,8 @@ keep = 10
 # Cloud save space per player across all games, in MiB (0 = unlimited).
 # Players see their usage on their account page.
 quota_mib = 2048
-# Where snapshots go: "local" (the data folder) or a [[storage]] id.
+# Where snapshots go: "local" (the data folder) or a [[storage]] id,
+# e.g. "b2" (see [[storage]] below).
 storage = "local"
 
 [artwork]
@@ -91,6 +92,9 @@ keep = 7
 storage = "local"
 
 # Extra places to keep data. "local" (the data folder) always exists.
+# Recommended: a bucket for saves, artwork and backups, so one dead disk
+# can't take the database and its backups together. Folders (e.g. on a NAS
+# that backs itself up) work just as well; keep backups on another disk.
 # S3 buckets are easiest to add on the admin page (Admin → Storage), which
 # also chooses where saves, artwork, backups and games go; those choices
 # override the "storage" settings in this file. Local folders go here.
