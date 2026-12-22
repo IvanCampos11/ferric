@@ -297,7 +297,7 @@ pub async fn delete_all(
     game_id: &str,
 ) -> Result<Status> {
     ensure_enabled(state)?;
-    super::delete_all(&state.pool, &state.stores, &auth.user.id, game_id).await?;
+    super::delete_all(&state.pool, &auth.user.id, game_id).await?;
     Ok(Status::NoContent)
 }
 

@@ -42,6 +42,11 @@ scheduled database backups. Run through it once as a drill before you need it.
    - Admin → Storage → **Check now** finishes with no problems.
 6. **Point the domain** at the new server and confirm `https://<host>/health`.
 
+If the backup is less than 30 days old, every cloud save it lists still has
+its file: files of deleted snapshots are kept for 30 days. Files of
+saves uploaded after the backup are left in the store untouched (no record
+points at them any more, and Ferric never deletes files it doesn't know).
+
 Clients keep their pairing (tokens live in the database), installed games and
 local saves. Anything that happened after the backup was taken (new uploads,
 newer cloud saves, playtime) is missing. Desktop clients still have their

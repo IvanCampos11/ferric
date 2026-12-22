@@ -244,8 +244,14 @@ async fn bad_uploads_privacy_and_retention() {
     let saves = cloud(&app, &token, &game_id).await;
     assert_eq!(saves["snapshots"].as_array().unwrap().len(), 3);
     assert_eq!(saves["cloud"]["id"], ids[4].as_str());
-    assert_eq!(count_files(&saves_dir), 3);
     assert_eq!(download(&app, &token, &ids[0]).await.0, Status::NotFound);
+    // The pruned files stay for a while, then go.
+    assert_eq!(count_files(&saves_dir), 5);
+    sweep(&app).await;
+    assert_eq!(count_files(&saves_dir), 5, "kept for KEEP_DELETED_DAYS");
+    age_deleted(&app).await;
+    sweep(&app).await;
+    assert_eq!(count_files(&saves_dir), 3);
 
     // Other players can't see or fetch them.
     app.logout().await;
@@ -257,30 +263,82 @@ async fn bad_uploads_privacy_and_retention() {
     let (status, _) = app.get_text(&format!("/saves/{}/download", ids[4])).await;
     assert_eq!(status, Status::NotFound);
 
-    // Deleting the game deletes its saves; the hourly sweep removes the
-    // files, but only once they're over an hour old (a brand-new file may
-    // belong to an upload that is just being recorded).
+    // Deleting the game deletes its saves. Their files are kept for
+    // KEEP_DELETED_DAYS (a database backup restored meanwhile finds them),
+    // then removed by the hourly sweep.
     app.logout().await;
     app.login("player").await;
     ferric::library::delete_game(&app.pool, &app.config(), &app.stores(), &game_id, false)
         .await
         .unwrap();
+    make_old(&saves_dir);
+    sweep(&app).await;
+    assert_eq!(count_files(&saves_dir), 3, "deleted just now");
+    age_deleted(&app).await;
+    sweep(&app).await;
+    assert_eq!(count_files(&saves_dir), 0);
+}
+
+/// Pretend every deleted snapshot was deleted long ago.
+pub(super) async fn age_deleted(app: &TestApp) {
+    sqlx::query("UPDATE deleted_save_objects SET deleted_at = '2020-01-01T00:00:00.000Z'")
+        .execute(&app.pool)
+        .await
+        .unwrap();
+}
+
+pub(super) async fn sweep(app: &TestApp) {
     ferric::saves::sweep(&app.pool, &app.config(), &app.stores())
         .await
         .unwrap();
-    assert_eq!(count_files(&saves_dir), 3, "too new to be swept");
-    for entry in std::fs::read_dir(&saves_dir).unwrap() {
+}
+
+/// Backdate every file in a folder by a year.
+fn make_old(dir: &std::path::Path) {
+    for entry in std::fs::read_dir(dir).unwrap() {
         let file = std::fs::File::options()
             .write(true)
             .open(entry.unwrap().path())
             .unwrap();
-        file.set_modified(std::time::SystemTime::now() - std::time::Duration::from_secs(7200))
-            .unwrap();
+        file.set_modified(
+            std::time::SystemTime::now() - std::time::Duration::from_secs(365 * 86400),
+        )
+        .unwrap();
     }
-    ferric::saves::sweep(&app.pool, &app.config(), &app.stores())
+}
+
+#[rocket::async_test]
+async fn files_no_record_knows_about_are_never_swept() {
+    // E.g. a database restored from an older backup, the wrong data folder,
+    // or another server using the same bucket: not "deleted", just unknown.
+    let app = TestApp::new().await;
+    let saves_dir = app.config().data_dir.join("saves");
+    std::fs::create_dir_all(&saves_dir).unwrap();
+    std::fs::write(saves_dir.join("save_unknown.zip"), zip("someone's save")).unwrap();
+    make_old(&saves_dir);
+    sweep(&app).await;
+    assert!(saves_dir.join("save_unknown.zip").is_file());
+
+    // A deleted snapshot that is back (restored database) isn't removed.
+    let game_id = setup(&app).await;
+    let token = app.pair_client("PC").await;
+    let (_, snapshot) = upload(&app, &token, &game_id, "", &zip("mine")).await;
+    let id = snapshot["id"].as_str().unwrap().to_string();
+    sqlx::query(
+        "INSERT INTO deleted_save_objects (id, storage, deleted_at)
+         VALUES (?, 'local', '2020-01-01T00:00:00.000Z')",
+    )
+    .bind(&id)
+    .execute(&app.pool)
+    .await
+    .unwrap();
+    sweep(&app).await;
+    assert_eq!(download(&app, &token, &id).await.0, Status::Ok);
+    let left: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM deleted_save_objects")
+        .fetch_one(&app.pool)
         .await
         .unwrap();
-    assert_eq!(count_files(&saves_dir), 0);
+    assert_eq!(left, 0);
 }
 
 #[rocket::async_test]
@@ -321,6 +379,13 @@ async fn players_manage_cloud_saves_on_the_web() {
     app.post_form("/games/game/saves/delete", &[("confirm", "true")])
         .await;
     assert!(cloud(&app, &token, &game_id).await["cloud"].is_null());
+    assert_eq!(
+        count_files(&app.config().data_dir.join("saves")),
+        1,
+        "kept for a while"
+    );
+    age_deleted(&app).await;
+    sweep(&app).await;
     assert_eq!(count_files(&app.config().data_dir.join("saves")), 0);
 }
 
