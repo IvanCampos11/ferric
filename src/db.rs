@@ -30,7 +30,11 @@ pub(crate) async fn open_pool(path: &Path) -> Result<SqlitePool> {
         .filename(path)
         .create_if_missing(true)
         .journal_mode(SqliteJournalMode::Wal)
-        .synchronous(SqliteSynchronous::Normal)
+        // FULL: a commit is on disk once it returns. Ferric deletes files
+        // and bucket objects right after committing that they're unused;
+        // with NORMAL a power cut could undo that commit while the delete
+        // stayed done, leaving records that point at nothing.
+        .synchronous(SqliteSynchronous::Full)
         .foreign_keys(true)
         .busy_timeout(Duration::from_secs(5));
 
@@ -142,4 +146,26 @@ pub async fn backup(pool: &SqlitePool, destination: &Path) -> Result<()> {
         .execute(pool)
         .await?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn commits_are_flushed_to_disk() {
+        let dir = tempfile::tempdir().unwrap();
+        let pool = open_pool(&dir.path().join("ferric.db")).await.unwrap();
+        let mode: String = sqlx::query_scalar("PRAGMA journal_mode")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(mode, "wal");
+        // 2 = FULL: every commit is synced before it returns.
+        let synchronous: i64 = sqlx::query_scalar("PRAGMA synchronous")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(synchronous, 2);
+    }
 }
