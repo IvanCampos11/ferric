@@ -854,7 +854,7 @@ after a timeout. Only `id` (1–64 letters, digits, `-`, `_`), `kind`
   user name, host names, tokens, keys and passwords in URLs. The server
   removes obvious secrets again, keeps the last 64 KiB of `game_log` and
   32 KiB of `app_log`, and cuts one-line fields at 300 characters.
-* The body may be at most 256 KiB (`413` otherwise). At most 30 reports per
+* The body may be at most 256 KiB (`400` otherwise). At most 30 reports per
   client and hour are accepted; after that `429`, so keep the report and
   try later. `404` means the server doesn't accept reports (any more).
 

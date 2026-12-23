@@ -46,7 +46,9 @@ pub async fn send_report(
     state.limits.reports.check(&auth.client.id)?;
     let bytes = body.open(MAX_BODY_KIB.kibibytes()).into_bytes().await?;
     if !bytes.is_complete() {
-        return Ok(Status::PayloadTooLarge);
+        return Err(Error::bad_request(format!(
+            "the report is larger than {MAX_BODY_KIB} KiB"
+        )));
     }
     let report: NewReport = serde_json::from_slice(&bytes)
         .map_err(|error| Error::bad_request(format!("invalid report: {error}")))?;

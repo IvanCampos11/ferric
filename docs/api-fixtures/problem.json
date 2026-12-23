@@ -1,0 +1,44 @@
+{
+  "problem": {
+    "clients": 1,
+    "first_seen_at": "2026-01-01T00:00:00Z",
+    "games": 1,
+    "headline": "Your system's umu-launcher and Python packages are out of sync. Run a full system update.",
+    "hint": "umu-python-mismatch",
+    "id": "prb_0000000000000000000000000000000d",
+    "kind": "game_exit",
+    "last_seen_at": "2026-01-01T00:00:00Z",
+    "occurrences": 1,
+    "reports": 1,
+    "resolved_at": null,
+    "title": "Game closed right after starting"
+  },
+  "reports": [
+    {
+      "app_log": "game exited with code 1 after 0.5 s\n",
+      "app_version": "0.9.0",
+      "client_id": "cli_0000000000000000000000000000000e",
+      "client_name": "Desktop",
+      "error_line": "ImportError: ~/x/_zstd.so: undefined symbol: ZSTD_defaultCLevel",
+      "exit_code": 1,
+      "game_id": "game_0000000000000000000000000000000f",
+      "game_log": "Traceback (most recent call last):\nImportError: undefined symbol\n",
+      "game_title": "Game",
+      "group_id": "prb_0000000000000000000000000000000d",
+      "id": "rep_00000000000000000000000000000010",
+      "kernel": "6.12.4-arch1-1",
+      "occurred_at": "2026-01-01T00:00:00Z",
+      "occurrences": 1,
+      "os": "Arch Linux",
+      "received_at": "2026-01-01T00:00:00Z",
+      "runner": "umu",
+      "runner_version": "1.2.6",
+      "runtime_seconds": 0.5,
+      "signal": null,
+      "summary": "Your system's umu-launcher and Python packages are out of sync. Run a full system update.",
+      "username": "player",
+      "version_id": null,
+      "version_name": null
+    }
+  ]
+}

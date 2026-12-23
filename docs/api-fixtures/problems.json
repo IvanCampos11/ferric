@@ -1,0 +1,18 @@
+{
+  "problems": [
+    {
+      "clients": 1,
+      "first_seen_at": "2026-01-01T00:00:00Z",
+      "games": 1,
+      "headline": "Your system's umu-launcher and Python packages are out of sync. Run a full system update.",
+      "hint": "umu-python-mismatch",
+      "id": "prb_0000000000000000000000000000000d",
+      "kind": "game_exit",
+      "last_seen_at": "2026-01-01T00:00:00Z",
+      "occurrences": 1,
+      "reports": 1,
+      "resolved_at": null,
+      "title": "Game closed right after starting"
+    }
+  ]
+}

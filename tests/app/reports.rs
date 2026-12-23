@@ -201,7 +201,7 @@ async fn bad_large_and_too_many_reports_are_refused() {
         .body(huge.to_string())
         .dispatch()
         .await;
-    assert_eq!(response.status(), Status::PayloadTooLarge);
+    assert_eq!(response.status(), Status::BadRequest);
 
     // Long logs within the body limit keep their end.
     let mut log = "old line\n".repeat(10_000);
