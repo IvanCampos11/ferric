@@ -82,6 +82,15 @@ sample_max_mib = 512
 # and again only after it recovered. Never lower than server.min_free_mib.
 low_space_mib = 10240
 
+[reports]
+# Problem reports from desktop clients: games that close right after
+# starting, failed installs or save syncs, app crashes, with the end of the
+# game's log (private details removed on the device). See Problems in the
+# admin pages. Players can switch sending off in the app.
+enabled = true
+# Days reports are kept.
+keep_days = 90
+
 [backup]
 # Hours between automatic database backups (0 = off).
 interval_hours = 24

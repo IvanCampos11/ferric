@@ -14,7 +14,7 @@ use super::TestApp;
 
 /// A webhook endpoint answering every request with `status`, reporting
 /// each JSON body it receives.
-async fn mock_webhook(status: u16) -> (String, mpsc::UnboundedReceiver<Value>) {
+pub(super) async fn mock_webhook(status: u16) -> (String, mpsc::UnboundedReceiver<Value>) {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!("http://{}/hook/secret", listener.local_addr().unwrap());
     let (sender, receiver) = mpsc::unbounded_channel();
@@ -65,7 +65,7 @@ async fn mock_webhook(status: u16) -> (String, mpsc::UnboundedReceiver<Value>) {
     (url, receiver)
 }
 
-async fn next(receiver: &mut mpsc::UnboundedReceiver<Value>) -> String {
+pub(super) async fn next(receiver: &mut mpsc::UnboundedReceiver<Value>) -> String {
     let body = timeout(Duration::from_secs(20), receiver.recv())
         .await
         .expect("no webhook request in time")

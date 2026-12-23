@@ -14,6 +14,7 @@ pub mod library;
 pub mod metadata;
 pub mod notify;
 pub mod rate_limit;
+pub mod reports;
 pub mod saves;
 pub mod secrets;
 pub mod state;
@@ -114,6 +115,7 @@ pub async fn build_rocket(config: Config, pool: SqlitePool) -> Result<Rocket<Bui
         .mount("/api/v1/client", clients::api::routes())
         .mount("/api/v1/client", uploads::api::routes())
         .mount("/api/v1/client", saves::api::routes())
+        .mount("/api/v1/client", reports::api::routes())
         .mount("/", saves::routes::routes())
         .mount("/static", FileServer::from(&config.server.static_dir))
         .register("/", web::catchers()))

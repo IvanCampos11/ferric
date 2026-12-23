@@ -7,13 +7,17 @@
 //! * an integrity check found problems
 //! * a scheduled database backup failed
 //! * a local store's disk is running low on space (see `space`)
+//! * a desktop client reported a new problem, or one marked resolved came
+//!   back (see `reports`)
 //!
 //! Messages go through a small queue to one background task, so nothing
 //! waits on the webhook. It sends at most one request per `MIN_INTERVAL`;
 //! messages arriving meanwhile are joined into the next one. A full queue
 //! drops messages, and failed requests are only logged.
 //!
-//! Messages name games and versions, never paths, users or devices.
+//! Messages name games and versions, never paths, users or devices. Problem
+//! notices only carry the kind and the client's plain-language hint; details
+//! are on the admin Problems page.
 
 pub mod space;
 
@@ -155,6 +159,22 @@ impl Notifier {
 
     pub fn backup_failed(&self) {
         self.send("Scheduled database backup failed. See the server log.");
+    }
+
+    /// `hint` is the plain-language cause when the client recognised it.
+    pub fn problem_reported(&self, kind: &str, hint: Option<&str>, again: bool) {
+        let what = match hint {
+            Some(hint) => format!("{}: {}", clean(kind), clean(hint)),
+            None => clean(kind),
+        };
+        self.send(format!(
+            "{} reported by a desktop client: {what}. See Problems in the admin pages.",
+            if again {
+                "Resolved problem again"
+            } else {
+                "New problem"
+            }
+        ));
     }
 
     pub fn storage_low(&self, store: &str, free: u64) {

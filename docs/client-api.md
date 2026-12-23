@@ -39,7 +39,7 @@ Needs no token. Call it before pairing and on start-up:
   "version": "0.2.0",
   "api_version": 1,
   "min_client_version": "0.1.0",
-  "capabilities": ["library", "delta_updates", "packs", "playtime", "uploads", "cloud_saves", "save_chunks"]
+  "capabilities": ["library", "delta_updates", "packs", "playtime", "uploads", "cloud_saves", "save_chunks", "problem_reports"]
 }
 ```
 
@@ -51,7 +51,7 @@ Needs no token. Call it before pairing and on start-up:
   feature on only when its name is listed, and ignore names you don't know.
   Names never change meaning once released; new features add new names.
   `cloud_saves` (and `save_chunks` with it) is missing when the admin
-  switched saves off.
+  switched saves off, `problem_reports` when reports are switched off.
 - A `404` here means an older Ferric server (0.2.0-rc.2 or earlier): assume
   `api_version` 1 and the features in `GET /me`.
 
@@ -64,6 +64,7 @@ Needs no token. Call it before pairing and on start-up:
 | `uploads` | `/uploads` (admin clients) |
 | `cloud_saves` | `/games/{id}/saves`, `/saves/{id}` |
 | `save_chunks` | `/games/{id}/save-uploads`, `/save-uploads/{id}`, `Range` on `/saves/{id}` |
+| `problem_reports` | `POST /reports`; `GET /problems`, `/problems/{id}` (admin clients) |
 
 ## 1. Pairing (signing a client in)
 
@@ -143,7 +144,7 @@ was disabled). Drop it and pair again.
   "server": {
     "version": "0.2.0",
     "api_version": 1,
-    "capabilities": ["library", "delta_updates", "packs", "playtime", "uploads", "cloud_saves", "save_chunks"],
+    "capabilities": ["library", "delta_updates", "packs", "playtime", "uploads", "cloud_saves", "save_chunks", "problem_reports"],
     "cloud_saves": true,
     "max_save_snapshot_bytes": 268435456
   }
@@ -801,3 +802,82 @@ modification time and this device's name, against the cloud version's
   disappears from the history, and the cloud version becomes the newest
   good snapshot. If `synced_id` no longer appears, treat it like a
   conflict.
+
+## 7. Problem reports
+
+With `problem_reports`, a client tells the server when something went
+wrong on the device, so the admin sees why a game didn't run without asking
+the player for logs. Send one when a game closes within seconds of starting
+or with a crash, the runner fails, an install, update, verify or cloud save
+sync fails, or the client itself crashed. Let the player switch it off.
+
+```json
+POST /reports
+{
+  "id": "6f0b8c1e-6a4d-4c3e-9d2a-1b7f5e9c0a42",
+  "kind": "game_exit",
+  "occurred_at": "2026-11-24T18:00:03Z",
+  "count": 1,
+  "game_id": "game_…",
+  "version_id": "ver_…",
+  "exit_code": 1,
+  "signal": null,
+  "runtime_seconds": 0.8,
+  "runner": "umu",
+  "runner_version": "1.2.6",
+  "os": "Arch Linux",
+  "kernel": "6.12.4-arch1-1",
+  "app_version": "0.9.0",
+  "hint": "umu-python-mismatch",
+  "summary": "Your system's umu-launcher and Python packages are out of sync. Run a full system update.",
+  "error_line": "ImportError: ~/…/_zstd.so: undefined symbol: ZSTD_defaultCLevel",
+  "game_log": "…last lines of the game's output…",
+  "app_log": "…matching lines from the client's own log…"
+}
+```
+
+Answers `204`, also for an `id` the server already has, so resend freely
+after a timeout. Only `id` (1–64 letters, digits, `-`, `_`), `kind`
+(snake_case, up to 32 characters) and `occurred_at` are required.
+
+* Known kinds: `game_exit` (closed right after starting), `game_crash`
+  (killed by a signal or a crash code later on), `launch_failed`,
+  `install_failed`, `update_failed`, `verify_failed`, `save_sync_failed`,
+  `app_panic`. Others are accepted and shown as they are.
+* `hint` is the id of the client's known-cause rule that matched, and
+  `summary` the sentence the player saw. Reports with the same `kind` and
+  `hint` are one problem; without a hint, the same `kind` and `error_line`
+  (numbers and addresses don't count).
+* `count` joins repeats: a client that saw the same thing five times
+  before it could send sends one report with `count: 5`.
+* Remove private details **before** sending: the home folder as `~`, the
+  user name, host names, tokens, keys and passwords in URLs. The server
+  removes obvious secrets again, keeps the last 64 KiB of `game_log` and
+  32 KiB of `app_log`, and cuts one-line fields at 300 characters.
+* The body may be at most 256 KiB (`413` otherwise). At most 30 reports per
+  client and hour are accepted; after that `429`, so keep the report and
+  try later. `404` means the server doesn't accept reports (any more).
+
+Admins read them on the **Problems** admin page. Scripts can use an admin
+client's token:
+
+`GET /problems?since=2026-11-24T18:00:00Z&resolved=false&limit=100` lists
+problems with a report received after `since`, most recent first (resolved
+ones only with `resolved=true`). Poll with the newest `last_seen_at` you
+have seen.
+
+```json
+{
+  "problems": [
+    { "id": "prb_…", "kind": "game_exit", "title": "Game closed right after starting",
+      "hint": "umu-python-mismatch", "headline": "Your system's umu-launcher…",
+      "first_seen_at": "…", "last_seen_at": "…", "resolved_at": null,
+      "reports": 3, "occurrences": 4, "clients": 2, "games": 2 }
+  ]
+}
+```
+
+`GET /problems/{id}` returns `{ "problem": {…}, "reports": [...] }` with the
+10 newest reports, each with the fields above (names of the device, user,
+game and version added when they still exist) and its logs. Reports are
+deleted after `reports.keep_days` (90 by default).

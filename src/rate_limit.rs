@@ -1,4 +1,4 @@
-//! Tiny fixed-window rate limiter for login and pairing endpoints.
+//! Tiny fixed-window rate limiter for login, pairing and problem reports.
 //! In-memory on purpose: Ferric is a single process.
 
 use std::collections::HashMap;
@@ -58,6 +58,8 @@ pub struct RateLimits {
     pub pairing: RateLimiter,
     /// Clients starting a pairing request.
     pub client_start: RateLimiter,
+    /// Problem reports, per client.
+    pub reports: RateLimiter,
 }
 
 impl Default for RateLimits {
@@ -67,6 +69,7 @@ impl Default for RateLimits {
             login: RateLimiter::new(10, five_minutes),
             pairing: RateLimiter::new(10, five_minutes),
             client_start: RateLimiter::new(20, five_minutes),
+            reports: RateLimiter::new(crate::reports::REPORTS_PER_HOUR, Duration::from_secs(3600)),
         }
     }
 }
