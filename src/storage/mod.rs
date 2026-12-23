@@ -10,6 +10,7 @@
 //! Records remember which store holds each object, so changing the config
 //! never strands old data; `ferric storage migrate` moves it across.
 
+mod backend;
 mod body;
 mod local;
 mod s3;
@@ -23,6 +24,7 @@ use std::sync::{Arc, RwLock};
 use bytes::Bytes;
 use time::OffsetDateTime;
 
+use backend::{Backend, BrokenStore};
 pub use body::SizedReader;
 pub use verify::verify_copy;
 
@@ -63,18 +65,7 @@ pub enum Origin {
 pub struct Store {
     id: String,
     origin: Origin,
-    backend: Backend,
-}
-
-#[derive(Clone)]
-enum Backend {
-    Local(local::LocalStore),
-    S3(s3::S3Store),
-    /// Configured, but can't be used (e.g. its secret can't be decrypted).
-    Broken {
-        location: String,
-        problem: String,
-    },
+    backend: Arc<dyn Backend>,
 }
 
 impl Store {
@@ -87,50 +78,41 @@ impl Store {
     }
 
     pub fn is_local(&self) -> bool {
-        matches!(self.backend, Backend::Local(_))
+        self.backend.local_root().is_some()
     }
 
     /// Refuse to write `needed` bytes into a local store if that would leave
     /// the disk nearly full. Buckets aren't checked.
     pub fn ensure_room(&self, needed: u64, min_free_mib: u64) -> Result<()> {
-        match &self.backend {
-            Backend::Local(store) => crate::util::ensure_free(store.root(), needed, min_free_mib),
-            _ => Ok(()),
+        match self.backend.local_root() {
+            Some(root) => crate::util::ensure_free(root, needed, min_free_mib),
+            None => Ok(()),
         }
     }
 
     /// Free disk space under a local store (`None` for buckets).
     pub fn free_space(&self) -> Option<u64> {
-        match &self.backend {
-            Backend::Local(store) => crate::util::free_space(store.root()),
-            _ => None,
-        }
+        self.backend.local_root().and_then(crate::util::free_space)
     }
 
     /// Why the store can't be used at all, if that's the case.
     pub fn problem(&self) -> Option<&str> {
-        match &self.backend {
-            Backend::Broken { problem, .. } => Some(problem),
-            _ => None,
-        }
+        self.backend.problem()
     }
 
     /// Human-readable location for logs and the admin page (no secrets).
     pub fn describe(&self) -> String {
-        match &self.backend {
-            Backend::Local(store) => store.describe(),
-            Backend::S3(store) => store.describe(),
-            Backend::Broken { location, .. } => location.clone(),
-        }
+        self.backend.describe()
     }
 
-    fn broken(&self) -> Option<Error> {
-        match &self.backend {
-            Backend::Broken { problem, .. } => Some(Error::Storage(format!(
+    /// The error to return instead of touching a store that can't be used.
+    fn broken(&self) -> Result<()> {
+        match self.backend.problem() {
+            Some(problem) => Err(Error::Storage(format!(
                 "storage {:?} can't be used: {problem}",
                 self.id
             ))),
-            _ => None,
+            None => Ok(()),
         }
     }
 
@@ -139,33 +121,24 @@ impl Store {
     /// use it afterwards. The object is durable once this returns.
     pub async fn put_file(&self, key: &str, source: &Path) -> Result<()> {
         check_key(key)?;
-        match &self.backend {
-            Backend::Local(store) => store.put_file(key, source).await,
-            Backend::S3(store) => store.put_file(key, source).await,
-            Backend::Broken { .. } => return Err(self.broken().expect("broken")),
-        }
-        .map_err(|error| self.error("write", key, error))
+        self.broken()?;
+        let done = self.backend.put_file(key, source).await;
+        done.map_err(|error| self.error("write", key, error))
     }
 
     pub async fn put_bytes(&self, key: &str, bytes: Bytes) -> Result<()> {
         check_key(key)?;
-        match &self.backend {
-            Backend::Local(store) => store.put_bytes(key, bytes).await,
-            Backend::S3(store) => store.put_bytes(key, bytes).await,
-            Backend::Broken { .. } => return Err(self.broken().expect("broken")),
-        }
-        .map_err(|error| self.error("write", key, error))
+        self.broken()?;
+        let done = self.backend.put_bytes(key, bytes).await;
+        done.map_err(|error| self.error("write", key, error))
     }
 
     /// Open an object for reading; `None` if it doesn't exist.
     pub async fn get(&self, key: &str) -> Result<Option<SizedReader>> {
         check_key(key)?;
-        match &self.backend {
-            Backend::Local(store) => store.get(key).await,
-            Backend::S3(store) => store.get(key).await,
-            Backend::Broken { .. } => return Err(self.broken().expect("broken")),
-        }
-        .map_err(|error| self.error("read", key, error))
+        self.broken()?;
+        let done = self.backend.get(key).await;
+        done.map_err(|error| self.error("read", key, error))
     }
 
     /// Open bytes `start..end` of an object; `None` if it doesn't exist.
@@ -177,56 +150,42 @@ impl Store {
                 "empty range {start}..{end} of {key}"
             )));
         }
-        match &self.backend {
-            Backend::Local(store) => store.get_range(key, start, end).await,
-            Backend::S3(store) => store.get_range(key, start, end).await,
-            Backend::Broken { .. } => return Err(self.broken().expect("broken")),
-        }
-        .map_err(|error| self.error("read", key, error))
+        self.broken()?;
+        let done = self.backend.get_range(key, start, end).await;
+        done.map_err(|error| self.error("read", key, error))
     }
 
     pub async fn exists(&self, key: &str) -> Result<bool> {
         check_key(key)?;
-        match &self.backend {
-            Backend::Local(store) => store.exists(key).await,
-            Backend::S3(store) => store.exists(key).await,
-            Backend::Broken { .. } => return Err(self.broken().expect("broken")),
-        }
-        .map_err(|error| self.error("check", key, error))
+        self.broken()?;
+        let done = self.backend.exists(key).await;
+        done.map_err(|error| self.error("check", key, error))
     }
 
     /// Delete an object. Deleting something that doesn't exist is fine.
     pub async fn delete(&self, key: &str) -> Result<()> {
         check_key(key)?;
-        match &self.backend {
-            Backend::Local(store) => store.delete(key).await,
-            Backend::S3(store) => store.delete(key).await,
-            Backend::Broken { .. } => return Err(self.broken().expect("broken")),
-        }
-        .map_err(|error| self.error("delete", key, error))
+        self.broken()?;
+        let done = self.backend.delete(key).await;
+        done.map_err(|error| self.error("delete", key, error))
     }
 
     /// Every object whose key starts with `prefix` (e.g. `"saves/"`).
     pub async fn list(&self, prefix: &str) -> Result<Vec<ObjectInfo>> {
-        match &self.backend {
-            Backend::Local(store) => store.list(prefix).await,
-            Backend::S3(store) => store.list(prefix).await,
-            Backend::Broken { .. } => return Err(self.broken().expect("broken")),
-        }
-        .map_err(|error| self.error("list", prefix, error))
+        self.broken()?;
+        let done = self.backend.list(prefix).await;
+        done.map_err(|error| self.error("list", prefix, error))
     }
 
     /// Remove half-written temporary files older than `age` left by a crash.
     /// (S3 uploads are atomic; abandoned multipart uploads are best cleaned
     /// up with a bucket lifecycle rule.)
     pub async fn remove_stale_temp_files(&self, age: std::time::Duration) -> Result<()> {
-        match &self.backend {
-            Backend::Local(store) => store
-                .remove_stale_temp_files(age)
-                .await
-                .map_err(|error| self.error("clean", "", error)),
-            Backend::S3(_) | Backend::Broken { .. } => Ok(()),
+        if self.problem().is_some() {
+            return Ok(());
         }
+        let done = self.backend.remove_stale_temp_files(age).await;
+        done.map_err(|error| self.error("clean", "", error))
     }
 
     /// A short-lived link players can download `key` from directly, if this
@@ -237,14 +196,9 @@ impl Store {
         valid_for: std::time::Duration,
     ) -> Result<Option<String>> {
         check_key(key)?;
-        match &self.backend {
-            Backend::Local(_) => Ok(None),
-            Backend::Broken { .. } => Err(self.broken().expect("broken")),
-            Backend::S3(store) => store
-                .download_url(key, valid_for)
-                .await
-                .map_err(|error| self.error("sign a link for", key, error)),
-        }
+        self.broken()?;
+        let done = self.backend.download_url(key, valid_for).await;
+        done.map_err(|error| self.error("sign a link for", key, error))
     }
 
     /// Cheap read-only check that the store is reachable and the
@@ -415,7 +369,7 @@ async fn build_registry(pool: &SqlitePool, config: &Config) -> Result<Registry> 
         Store {
             id: LOCAL.to_string(),
             origin: Origin::BuiltIn,
-            backend: Backend::Local(local::LocalStore::new(config.data_dir.clone())),
+            backend: Arc::new(local::LocalStore::new(config.data_dir.clone())),
         },
     );
     for entry in &config.storage {
@@ -479,7 +433,7 @@ async fn build_registry(pool: &SqlitePool, config: &Config) -> Result<Registry> 
                     Store {
                         id: id.clone(),
                         origin: Origin::BuiltIn,
-                        backend: Backend::Local(local::LocalStore::new(
+                        backend: Arc::new(local::LocalStore::new(
                             library.path.join(LIBRARY_STORE_DIR),
                         )),
                     },
@@ -505,24 +459,24 @@ fn broken(backend: &settings::Backend, problem: String) -> Store {
     Store {
         id: backend.id.clone(),
         origin: Origin::Admin,
-        backend: Backend::Broken {
+        backend: Arc::new(BrokenStore {
             location: backend.describe(),
             problem,
-        },
+        }),
     }
 }
 
 /// Build a store from a config entry (for checking one before saving it).
 pub fn build(entry: &StorageConfig, origin: Origin) -> Result<Store> {
-    let backend = match entry.kind {
+    let backend: Arc<dyn Backend> = match entry.kind {
         StorageKind::Local => {
             let path = entry
                 .path
                 .clone()
                 .ok_or_else(|| Error::Internal(format!("storage {:?} needs a path", entry.id)))?;
-            Backend::Local(local::LocalStore::new(path))
+            Arc::new(local::LocalStore::new(path))
         }
-        StorageKind::S3 => Backend::S3(s3::S3Store::new(entry)?),
+        StorageKind::S3 => Arc::new(s3::S3Store::new(entry)?),
     };
     Ok(Store {
         id: entry.id.clone(),
