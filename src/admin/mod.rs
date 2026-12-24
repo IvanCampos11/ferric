@@ -5,6 +5,7 @@
 //! * `cleanup`: deleting old versions, "keep the newest N"
 //! * `libraries`: folders to import and scans
 //! * `uploads`: uploads in progress from desktop clients
+//! * `problems`: problems reported by desktop clients
 //! * `users`: accounts and invites
 //! * `storage`: stores and backups
 
@@ -12,6 +13,7 @@ mod cleanup;
 mod games;
 mod libraries;
 mod overview;
+mod problems;
 mod storage;
 mod uploads;
 mod users;
@@ -50,6 +52,10 @@ pub fn routes() -> Vec<Route> {
         libraries::import_file,
         uploads::uploads_page,
         uploads::cancel_upload,
+        problems::problems_page,
+        problems::problem_page,
+        problems::resolve_problem,
+        problems::reopen_problem,
         users::users_page,
         users::create_invite,
         users::delete_invite,

@@ -40,6 +40,8 @@ pub struct Config {
     pub backup: BackupConfig,
     pub integrity: IntegrityConfig,
     pub notifications: crate::notify::NotificationsConfig,
+    /// Problem reports from desktop clients (see `reports`).
+    pub reports: crate::reports::ReportsConfig,
     /// Extra places to keep data: local folders or S3-compatible buckets.
     /// The built-in store `local` (the data directory) always exists.
     pub storage: Vec<StorageConfig>,
@@ -294,6 +296,7 @@ impl Default for Config {
             backup: BackupConfig::default(),
             integrity: IntegrityConfig::default(),
             notifications: Default::default(),
+            reports: Default::default(),
             storage: Vec::new(),
             libraries: Vec::new(),
             manifest_layout: crate::library::manifest::Layout::default(),
@@ -405,6 +408,7 @@ impl Config {
     pub fn validate(&mut self) -> Result<(), ConfigError> {
         self.server.public_url = self.server.public_url.trim_end_matches('/').to_string();
         self.notifications.validate()?;
+        self.reports.validate()?;
         if !self.server.public_url.starts_with("http://")
             && !self.server.public_url.starts_with("https://")
         {

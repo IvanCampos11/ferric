@@ -358,11 +358,51 @@ async fn save_chunk_fixtures(fixtures: &mut Fixtures) {
     fixtures.add("save_upload_progress", status, Status::Ok, body);
 }
 
+/// A problem report, and the admin view of it.
+async fn problem_fixtures(fixtures: &mut Fixtures) {
+    let app = TestApp::new().await;
+    let game_id = saves::setup(&app).await;
+    let token = app.pair_client("Desktop").await;
+    let (status, _) = app
+        .api_post(
+            "/api/v1/client/reports",
+            Some(&token),
+            json!({
+                "id": "6f0b8c1e-6a4d-4c3e-9d2a-1b7f5e9c0a42",
+                "kind": "game_exit",
+                "occurred_at": FIXED_TIME,
+                "game_id": game_id,
+                "exit_code": 1,
+                "runtime_seconds": 0.5,
+                "runner": "umu",
+                "runner_version": "1.2.6",
+                "os": "Arch Linux",
+                "kernel": "6.12.4-arch1-1",
+                "app_version": "0.9.0",
+                "hint": "umu-python-mismatch",
+                "summary": "Your system's umu-launcher and Python packages are out of sync. Run a full system update.",
+                "error_line": "ImportError: ~/x/_zstd.so: undefined symbol: ZSTD_defaultCLevel",
+                "game_log": "Traceback (most recent call last):\nImportError: undefined symbol\n",
+                "app_log": "game exited with code 1 after 0.5 s\n"
+            }),
+        )
+        .await;
+    assert_eq!(status, Status::NoContent);
+    let (status, body) = app.api_get("/api/v1/client/problems", &token).await;
+    let id = body["problems"][0]["id"].as_str().unwrap().to_string();
+    fixtures.add("problems", status, Status::Ok, body);
+    let (status, body) = app
+        .api_get(&format!("/api/v1/client/problems/{id}"), &token)
+        .await;
+    fixtures.add("problem", status, Status::Ok, body);
+}
+
 #[rocket::async_test]
 async fn client_api_responses_match_the_fixtures() {
     let mut fixtures = Fixtures::default();
     player_fixtures(&mut fixtures).await;
     upload_fixtures(&mut fixtures).await;
     save_chunk_fixtures(&mut fixtures).await;
+    problem_fixtures(&mut fixtures).await;
     fixtures.finish();
 }

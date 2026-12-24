@@ -1,0 +1,57 @@
+{% extends "admin/layout" %}
+{% block admin %}
+<div class="page-head">
+  <div>
+    <h1>Problems</h1>
+    <p class="subtitle">What went wrong on players' devices: games that closed right after starting, failed installs and save syncs, app crashes. Reports with the same cause are grouped.</p>
+  </div>
+</div>
+
+<nav class="tabs" aria-label="Problem lists">
+  <a href="/admin/problems" class="{% if not resolved %}active{% endif %}">Open</a>
+  <a href="/admin/problems?resolved=true" class="{% if resolved %}active{% endif %}">Resolved</a>
+</nav>
+
+<section class="panel">
+  {% if groups | length == 0 %}
+    <div class="empty">
+      {% if resolved %}
+      <strong>Nothing resolved yet</strong>
+      <p>Problems you mark as resolved show up here. They reopen if a device reports them again.</p>
+      {% elif enabled %}
+      <strong>No problems reported</strong>
+      <p>Ferric Desktop sends a report when a game closes right after starting, an install or cloud save sync fails, or the app crashes. Players can switch this off in the app's settings.</p>
+      {% else %}
+      <strong>Problem reports are off</strong>
+      <p>Set <code>[reports] enabled = true</code> in the server config to receive them.</p>
+      {% endif %}
+    </div>
+  {% else %}
+  <div class="table-wrap"><table>
+    <thead><tr><th>Problem</th><th class="num">Times</th><th class="num">Devices</th><th class="num">Games</th><th>Last seen</th><th></th></tr></thead>
+    <tbody>
+    {% for item in groups %}
+      {% set p = item.problem %}
+      <tr>
+        <td><a href="/admin/problems/{{ p.id }}"><strong>{{ item.label }}</strong></a>
+          {% if p.hint %}<span class="badge info plain">known cause</span>{% endif %}
+          <div class="muted small">{{ p.headline }}</div></td>
+        <td class="num">{{ p.occurrences }}</td>
+        <td class="num">{{ p.clients }}</td>
+        <td class="num">{{ p.games }}</td>
+        <td class="nowrap">{{ p.last_seen_at | datetime }} UTC</td>
+        <td class="actions">
+          {% if p.resolved_at %}
+          <form method="post" action="/admin/problems/{{ p.id }}/reopen"><button type="submit" class="small secondary">Reopen</button></form>
+          {% else %}
+          <form method="post" action="/admin/problems/{{ p.id }}/resolve"><button type="submit" class="small secondary">Resolve</button></form>
+          {% endif %}
+        </td>
+      </tr>
+    {% endfor %}
+    </tbody>
+  </table></div>
+  <div class="panel-foot">Reports are kept for {{ keep_days }} days.</div>
+  {% endif %}
+</section>
+{% endblock admin %}

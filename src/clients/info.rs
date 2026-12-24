@@ -41,6 +41,9 @@ pub enum Capability {
     /// `/save-uploads/{id}`) and `Range` on `/saves/{id}`. Listed with
     /// `cloud_saves`.
     SaveChunks,
+    /// `POST /reports` for problem reports. Only listed when switched on in
+    /// the server config (`[reports] enabled`, the default).
+    ProblemReports,
 }
 
 /// Capabilities this server offers with `config`, in a stable order.
@@ -55,6 +58,9 @@ pub fn capabilities(config: &Config) -> Vec<Capability> {
     if config.saves.enabled {
         list.push(Capability::CloudSaves);
         list.push(Capability::SaveChunks);
+    }
+    if config.reports.enabled {
+        list.push(Capability::ProblemReports);
     }
     list
 }
@@ -105,6 +111,14 @@ mod tests {
     }
 
     #[test]
+    fn problem_reports_follow_config() {
+        let mut config = Config::default();
+        assert!(capabilities(&config).contains(&Capability::ProblemReports));
+        config.reports.enabled = false;
+        assert!(!capabilities(&config).contains(&Capability::ProblemReports));
+    }
+
+    #[test]
     fn capability_names_are_stable() {
         let names = serde_json::to_value([
             Capability::Library,
@@ -114,6 +128,7 @@ mod tests {
             Capability::Uploads,
             Capability::CloudSaves,
             Capability::SaveChunks,
+            Capability::ProblemReports,
         ])
         .unwrap();
         assert_eq!(
@@ -125,7 +140,8 @@ mod tests {
                 "playtime",
                 "uploads",
                 "cloud_saves",
-                "save_chunks"
+                "save_chunks",
+                "problem_reports"
             ])
         );
     }

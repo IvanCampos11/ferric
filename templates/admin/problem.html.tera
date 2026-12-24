@@ -1,0 +1,74 @@
+{% extends "admin/layout" %}
+{% block admin %}
+<div class="page-head">
+  <div>
+    <p class="muted small"><a href="/admin/problems">Problems</a></p>
+    <h1>{{ label }}</h1>
+    <p class="subtitle">{{ problem.headline }}</p>
+  </div>
+  {% if problem.resolved_at %}
+  <form method="post" action="/admin/problems/{{ problem.id }}/reopen" class="inline"><button type="submit" class="secondary">Reopen</button></form>
+  {% else %}
+  <form method="post" action="/admin/problems/{{ problem.id }}/resolve" class="inline"><button type="submit" class="secondary">Mark resolved</button></form>
+  {% endif %}
+</div>
+
+<section class="panel">
+  <div class="panel-body">
+    <dl class="kv">
+      <dt>Status</dt><dd>{% if problem.resolved_at %}<span class="badge ok">resolved {{ problem.resolved_at | datetime }} UTC</span>{% else %}<span class="badge warn">open</span>{% endif %}</dd>
+      <dt>Seen</dt><dd>{{ problem.occurrences }} time{% if problem.occurrences != 1 %}s{% endif %} on {{ problem.clients }} device{% if problem.clients != 1 %}s{% endif %}, {{ problem.games }} game{% if problem.games != 1 %}s{% endif %}</dd>
+      <dt>First seen</dt><dd>{{ problem.first_seen_at | datetime }} UTC</dd>
+      <dt>Last seen</dt><dd>{{ problem.last_seen_at | datetime }} UTC</dd>
+      {% if problem.hint %}<dt>Known cause</dt><dd><code>{{ problem.hint }}</code> (recognised by the app; the player was shown the fix)</dd>{% endif %}
+    </dl>
+  </div>
+</section>
+
+<section class="panel">
+  <div class="panel-head"><div><h2>Reports</h2><p class="muted small">Newest first. Pick one to see its details and log.</p></div></div>
+  <div class="table-wrap"><table>
+    <thead><tr><th>When</th><th>Device</th><th>Game</th><th>Exit</th><th>Runner</th><th>System</th><th class="num">Times</th></tr></thead>
+    <tbody>
+    {% for r in reports %}
+      <tr{% if selected and selected.id == r.id %} class="selected"{% endif %}>
+        <td class="nowrap"><a href="/admin/problems/{{ problem.id }}?report={{ r.id }}">{{ r.occurred_at | datetime }}</a></td>
+        <td>{{ r.client_name | default(value="removed device") }}{% if r.username %} <span class="muted small">{{ r.username }}</span>{% endif %}</td>
+        <td>{% if r.game_title %}{{ r.game_title }}{% if r.version_name %} <span class="muted small">{{ r.version_name }}</span>{% endif %}{% elif r.game_id %}<span class="muted">deleted game</span>{% else %}<span class="faint">—</span>{% endif %}</td>
+        <td class="nowrap">{% if r.signal %}{{ r.signal }}{% elif r.exit_code is number %}code {{ r.exit_code }}{% else %}<span class="faint">—</span>{% endif %}{% if r.runtime_seconds is number %} <span class="muted small">after {{ r.runtime_seconds | round(precision=1) }} s</span>{% endif %}</td>
+        <td>{% if r.runner %}{{ r.runner }}{% if r.runner_version %} <span class="muted small">{{ r.runner_version }}</span>{% endif %}{% else %}<span class="faint">—</span>{% endif %}</td>
+        <td>{% if r.os %}{{ r.os }}{% else %}<span class="faint">—</span>{% endif %}</td>
+        <td class="num">{{ r.occurrences }}</td>
+      </tr>
+    {% endfor %}
+    </tbody>
+  </table></div>
+</section>
+
+{% if selected %}
+<section class="panel">
+  <div class="panel-head"><div><h2>Report details</h2></div></div>
+  <div class="panel-body">
+    <dl class="kv">
+      {% if selected.summary %}<dt>Shown to the player</dt><dd>{{ selected.summary }}</dd>{% endif %}
+      {% if selected.error_line %}<dt>Error</dt><dd><code>{{ selected.error_line }}</code></dd>{% endif %}
+      <dt>Happened</dt><dd>{{ selected.occurred_at | datetime }} UTC (received {{ selected.received_at | datetime }} UTC)</dd>
+      {% if selected.game_id %}<dt>Game</dt><dd>{% if selected.game_title %}<a href="/admin/games/{{ selected.game_id }}">{{ selected.game_title }}</a>{% else %}deleted game{% endif %}{% if selected.version_name %} · {{ selected.version_name }}{% endif %} <span class="muted small mono">{{ selected.game_id }}{% if selected.version_id %} / {{ selected.version_id }}{% endif %}</span></dd>{% endif %}
+      {% if selected.kernel %}<dt>Kernel</dt><dd>{{ selected.kernel }}</dd>{% endif %}
+      {% if selected.app_version %}<dt>Ferric Desktop</dt><dd>{{ selected.app_version }}</dd>{% endif %}
+    </dl>
+  </div>
+  {% if logs.game_log %}
+  <h3 class="log-title">Game log (last lines)</h3>
+  <pre class="log">{{ logs.game_log }}</pre>
+  {% endif %}
+  {% if logs.app_log %}
+  <h3 class="log-title">App log</h3>
+  <pre class="log">{{ logs.app_log }}</pre>
+  {% endif %}
+  {% if not logs.game_log and not logs.app_log %}
+  <div class="panel-foot">No log was sent with this report.</div>
+  {% endif %}
+</section>
+{% endif %}
+{% endblock admin %}
