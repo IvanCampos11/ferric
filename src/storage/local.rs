@@ -8,10 +8,11 @@ use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
+use async_trait::async_trait;
 use bytes::Bytes;
 use time::OffsetDateTime;
 
-use super::{ObjectInfo, SizedReader};
+use super::{Backend, ObjectInfo, SizedReader};
 
 #[derive(Clone)]
 pub struct LocalStore {
@@ -26,21 +27,24 @@ impl LocalStore {
         Self { root }
     }
 
-    pub fn root(&self) -> &Path {
-        &self.root
-    }
-
-    pub fn describe(&self) -> String {
-        format!("folder {}", self.root.display())
-    }
-
     fn path(&self, key: &str) -> PathBuf {
         // Keys are validated by `check_key`: plain components only.
         key.split('/')
             .fold(self.root.clone(), |path, part| path.join(part))
     }
+}
 
-    pub async fn put_file(&self, key: &str, source: &Path) -> io::Result<()> {
+#[async_trait]
+impl Backend for LocalStore {
+    fn describe(&self) -> String {
+        format!("folder {}", self.root.display())
+    }
+
+    fn local_root(&self) -> Option<&Path> {
+        Some(&self.root)
+    }
+
+    async fn put_file(&self, key: &str, source: &Path) -> io::Result<()> {
         let target = self.path(key);
         let source = source.to_path_buf();
         blocking(move || {
@@ -54,7 +58,7 @@ impl LocalStore {
         .await
     }
 
-    pub async fn put_bytes(&self, key: &str, bytes: Bytes) -> io::Result<()> {
+    async fn put_bytes(&self, key: &str, bytes: Bytes) -> io::Result<()> {
         let target = self.path(key);
         blocking(move || {
             let temp = prepare(&target)?;
@@ -66,7 +70,7 @@ impl LocalStore {
         .await
     }
 
-    pub async fn get(&self, key: &str) -> io::Result<Option<SizedReader>> {
+    async fn get(&self, key: &str) -> io::Result<Option<SizedReader>> {
         let file = match tokio::fs::File::open(self.path(key)).await {
             Ok(file) => file,
             Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
@@ -81,12 +85,7 @@ impl LocalStore {
         Ok(Some(SizedReader::new(file.take(length), length)))
     }
 
-    pub async fn get_range(
-        &self,
-        key: &str,
-        start: u64,
-        end: u64,
-    ) -> io::Result<Option<SizedReader>> {
+    async fn get_range(&self, key: &str, start: u64, end: u64) -> io::Result<Option<SizedReader>> {
         use tokio::io::{AsyncReadExt, AsyncSeekExt};
         let mut file = match tokio::fs::File::open(self.path(key)).await {
             Ok(file) => file,
@@ -108,7 +107,7 @@ impl LocalStore {
         Ok(Some(SizedReader::new(file.take(length), length)))
     }
 
-    pub async fn exists(&self, key: &str) -> io::Result<bool> {
+    async fn exists(&self, key: &str) -> io::Result<bool> {
         match tokio::fs::metadata(self.path(key)).await {
             Ok(metadata) => Ok(metadata.is_file()),
             Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
@@ -116,7 +115,7 @@ impl LocalStore {
         }
     }
 
-    pub async fn delete(&self, key: &str) -> io::Result<()> {
+    async fn delete(&self, key: &str) -> io::Result<()> {
         match tokio::fs::remove_file(self.path(key)).await {
             Ok(()) => Ok(()),
             Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
@@ -124,7 +123,7 @@ impl LocalStore {
         }
     }
 
-    pub async fn list(&self, prefix: &str) -> io::Result<Vec<ObjectInfo>> {
+    async fn list(&self, prefix: &str) -> io::Result<Vec<ObjectInfo>> {
         let root = self.root.clone();
         let prefix = prefix.to_string();
         blocking(move || {
@@ -180,7 +179,7 @@ impl LocalStore {
         .await
     }
 
-    pub async fn remove_stale_temp_files(&self, age: Duration) -> io::Result<()> {
+    async fn remove_stale_temp_files(&self, age: Duration) -> io::Result<()> {
         let root = self.root.clone();
         blocking(move || {
             if !root.is_dir() {

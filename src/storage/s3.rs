@@ -5,6 +5,7 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
+use async_trait::async_trait;
 use bytes::Bytes;
 use futures_util::{StreamExt, TryStreamExt};
 use object_store::aws::{AmazonS3, AmazonS3Builder};
@@ -17,7 +18,7 @@ use time::OffsetDateTime;
 use tokio::io::AsyncReadExt;
 use tokio_util::io::StreamReader;
 
-use super::{ObjectInfo, SizedReader};
+use super::{Backend, ObjectInfo, SizedReader};
 use crate::config::StorageConfig;
 use crate::error::{Error, Result};
 
@@ -80,17 +81,6 @@ impl S3Store {
         })
     }
 
-    pub fn describe(&self) -> String {
-        let place = match &self.prefix {
-            Some(prefix) => format!("s3://{}/{prefix}", self.bucket),
-            None => format!("s3://{}", self.bucket),
-        };
-        match &self.endpoint {
-            Some(endpoint) => format!("{place} at {endpoint}"),
-            None => place,
-        }
-    }
-
     fn path(&self, key: &str) -> ObjectPath {
         match &self.prefix {
             Some(prefix) => ObjectPath::from(format!("{prefix}/{key}")),
@@ -108,8 +98,29 @@ impl S3Store {
             None => Some(full.to_string()),
         }
     }
+    async fn put_bytes_at(&self, path: &ObjectPath, bytes: Bytes) -> io::Result<()> {
+        self.client
+            .put(path, PutPayload::from_bytes(bytes))
+            .await
+            .map(|_| ())
+            .map_err(to_io)
+    }
+}
 
-    pub async fn put_file(&self, key: &str, source: &Path) -> io::Result<()> {
+#[async_trait]
+impl Backend for S3Store {
+    fn describe(&self) -> String {
+        let place = match &self.prefix {
+            Some(prefix) => format!("s3://{}/{prefix}", self.bucket),
+            None => format!("s3://{}", self.bucket),
+        };
+        match &self.endpoint {
+            Some(endpoint) => format!("{place} at {endpoint}"),
+            None => place,
+        }
+    }
+
+    async fn put_file(&self, key: &str, source: &Path) -> io::Result<()> {
         let mut file = tokio::fs::File::open(source).await?;
         let size = file.metadata().await?.len();
         let path = self.path(key);
@@ -146,7 +157,7 @@ impl S3Store {
         }
     }
 
-    pub async fn download_url(&self, key: &str, valid_for: Duration) -> io::Result<Option<String>> {
+    async fn download_url(&self, key: &str, valid_for: Duration) -> io::Result<Option<String>> {
         if !self.redirect_downloads {
             return Ok(None);
         }
@@ -158,19 +169,11 @@ impl S3Store {
         Ok(Some(url.to_string()))
     }
 
-    pub async fn put_bytes(&self, key: &str, bytes: Bytes) -> io::Result<()> {
+    async fn put_bytes(&self, key: &str, bytes: Bytes) -> io::Result<()> {
         self.put_bytes_at(&self.path(key), bytes).await
     }
 
-    async fn put_bytes_at(&self, path: &ObjectPath, bytes: Bytes) -> io::Result<()> {
-        self.client
-            .put(path, PutPayload::from_bytes(bytes))
-            .await
-            .map(|_| ())
-            .map_err(to_io)
-    }
-
-    pub async fn get(&self, key: &str) -> io::Result<Option<SizedReader>> {
+    async fn get(&self, key: &str) -> io::Result<Option<SizedReader>> {
         match self.client.get(&self.path(key)).await {
             Ok(result) => {
                 let length = result.meta.size;
@@ -182,12 +185,7 @@ impl S3Store {
         }
     }
 
-    pub async fn get_range(
-        &self,
-        key: &str,
-        start: u64,
-        end: u64,
-    ) -> io::Result<Option<SizedReader>> {
+    async fn get_range(&self, key: &str, start: u64, end: u64) -> io::Result<Option<SizedReader>> {
         let options = GetOptions::default().with_range(Some(start..end));
         match self.client.get_opts(&self.path(key), options).await {
             Ok(result) => {
@@ -209,7 +207,7 @@ impl S3Store {
         }
     }
 
-    pub async fn exists(&self, key: &str) -> io::Result<bool> {
+    async fn exists(&self, key: &str) -> io::Result<bool> {
         match self.client.head(&self.path(key)).await {
             Ok(_) => Ok(true),
             Err(object_store::Error::NotFound { .. }) => Ok(false),
@@ -217,14 +215,14 @@ impl S3Store {
         }
     }
 
-    pub async fn delete(&self, key: &str) -> io::Result<()> {
+    async fn delete(&self, key: &str) -> io::Result<()> {
         match self.client.delete(&self.path(key)).await {
             Ok(()) | Err(object_store::Error::NotFound { .. }) => Ok(()),
             Err(error) => Err(to_io(error)),
         }
     }
 
-    pub async fn list(&self, prefix: &str) -> io::Result<Vec<ObjectInfo>> {
+    async fn list(&self, prefix: &str) -> io::Result<Vec<ObjectInfo>> {
         // List the "folder" the prefix names, then filter exactly.
         let folder = prefix.trim_end_matches('/');
         let list_path = (!folder.is_empty()).then(|| self.path(folder));
