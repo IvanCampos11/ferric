@@ -9,11 +9,16 @@
 //! * libretro-thumbnails: console box art and screenshots, matched by the
 //!   ROM's file name.
 //!
+//! The sources are pluggable: see [`provider`] for the traits and the order
+//! they run in.
+//!
 //! Lookups run on a background queue, one game at a time, with a pause
 //! between jobs to be polite to both services.
 
 pub mod libretro;
 pub mod pcgw;
+pub mod provider;
+mod sources;
 pub mod steam;
 pub mod wikipedia;
 
@@ -100,9 +105,10 @@ pub async fn start(pool: SqlitePool, config: Arc<Config>, stores: Stores) -> Res
         });
     }
 
+    let pipeline = provider::Pipeline::standard();
     tokio::spawn(async move {
         while let Some(job) = receiver.recv().await {
-            if let Err(error) = run(&http, &pool, &stores, &job).await {
+            if let Err(error) = run(&http, &pipeline, &pool, &stores, &job).await {
                 tracing::error!(game_id = %job.game_id, %error, "metadata job failed");
             }
             tokio::time::sleep(PAUSE_BETWEEN_JOBS).await;
@@ -114,14 +120,25 @@ pub async fn start(pool: SqlitePool, config: Arc<Config>, stores: Stores) -> Res
     })
 }
 
-async fn run(http: &reqwest::Client, pool: &SqlitePool, stores: &Stores, job: &Job) -> Result<()> {
+async fn run(
+    http: &reqwest::Client,
+    pipeline: &provider::Pipeline,
+    pool: &SqlitePool,
+    stores: &Stores,
+    job: &Job,
+) -> Result<()> {
     let game = match library::get_game(pool, &job.game_id).await {
         Ok(game) => game,
         Err(crate::error::Error::NotFound) => return Ok(()),
         Err(error) => return Err(error),
     };
     let target = target(pool, &game.id).await?;
-    match fetch(http, &game, target.as_ref()).await {
+    let ctx = provider::Context {
+        http,
+        game: &game,
+        target: target.as_ref(),
+    };
+    match pipeline.fetch(&ctx).await {
         Ok(Some(fetched)) => {
             apply(pool, stores, &game, fetched, job.overwrite).await?;
             library::set_metadata_status(pool, &game.id, "done", None).await?;
@@ -215,152 +232,6 @@ pub struct Fetched {
     pub save_locations: Vec<SaveLocation>,
     pub cover: Option<Vec<u8>>,
     pub banner: Option<Vec<u8>>,
-}
-
-/// Look the game up. `Ok(None)` means nothing matched.
-async fn fetch(
-    http: &reqwest::Client,
-    game: &Game,
-    target: Option<&Target>,
-) -> Result<Option<Fetched>, String> {
-    if let Some(target) = target.filter(|t| t.platform.is_emulated()) {
-        if let Some(fetched) = fetch_console(http, game, target).await? {
-            return Ok(Some(fetched));
-        }
-        // Not on Wikipedia or libretro: maybe it came out on PC too.
-    }
-    let mut fetched = fetch_pc(http, game).await?;
-    let gaps = fetched.as_ref().is_none_or(|f| {
-        f.description.is_none()
-            || f.cover.is_none()
-            || f.developers.is_none()
-            || f.genres.is_none()
-            || f.release_date.is_none()
-    });
-    if gaps {
-        let title = fetched
-            .as_ref()
-            .and_then(|f| f.title.clone())
-            .unwrap_or_else(|| game.title.clone());
-        let platform = target.map_or("PC", |t| console_name(t.platform.as_str()));
-        match wikipedia::find(http, game.wikipedia_page.as_deref(), &title, platform).await {
-            Ok(Some(article)) => {
-                let fetched = fetched.get_or_insert_with(Fetched::default);
-                fill_from_wikipedia(http, fetched, article).await;
-            }
-            Ok(None) => {}
-            // Extra details only: a Wikipedia hiccup shouldn't fail the lookup.
-            Err(error) => tracing::debug!(game = %game.title, %error, "wikipedia lookup failed"),
-        }
-    }
-    Ok(fetched)
-}
-
-/// Wikipedia (text, cover) and libretro (box art, screenshot).
-async fn fetch_console(
-    http: &reqwest::Client,
-    game: &Game,
-    target: &Target,
-) -> Result<Option<Fetched>, String> {
-    let platform = target.platform.as_str();
-    let mut fetched = Fetched::default();
-    let article = wikipedia::find(
-        http,
-        game.wikipedia_page.as_deref(),
-        &game.title,
-        console_name(platform),
-    )
-    .await?;
-    let found_article = article.is_some();
-    // libretro art is the console's own box, so it goes first.
-    let stem = rom_stem(&target.launch);
-    let title = article
-        .as_ref()
-        .map_or(game.title.as_str(), |a| a.title.as_str());
-    let art = libretro::find(http, platform, stem.as_deref(), title).await;
-    let found_art = art.boxart.is_some();
-    fetched.cover = art.boxart;
-    fetched.banner = art.snap;
-    if let Some(article) = article {
-        fetched.title = Some(article.title.clone());
-        fill_from_wikipedia(http, &mut fetched, article).await;
-    }
-    Ok((found_article || found_art).then_some(fetched))
-}
-
-/// Fill what's still empty from a Wikipedia article.
-async fn fill_from_wikipedia(
-    http: &reqwest::Client,
-    fetched: &mut Fetched,
-    article: wikipedia::Article,
-) {
-    fetched.wikipedia_page = Some(article.page);
-    fetched.description = fetched.description.take().or(article.description);
-    fetched.developers = fetched.developers.take().or(article.developers);
-    fetched.publishers = fetched.publishers.take().or(article.publishers);
-    fetched.genres = fetched.genres.take().or(article.genres);
-    fetched.release_date = fetched.release_date.take().or(article.release_date);
-    if fetched.cover.is_none() {
-        if let Some(file) = article.cover_file {
-            if let Ok(Some(url)) = wikipedia::image_url(http, &file, COVER_WIDTH).await {
-                fetched.cover = download_image(http, &url).await;
-            }
-        }
-    }
-}
-
-/// PCGamingWiki and Steam.
-async fn fetch_pc(http: &reqwest::Client, game: &Game) -> Result<Option<Fetched>, String> {
-    let query = game.pcgamingwiki_page.as_deref().unwrap_or(&game.title);
-    let page = pcgw::find_page(http, query).await?;
-
-    let mut fetched = Fetched::default();
-    let mut wiki_cover = None;
-    if let Some(page) = &page {
-        let infobox = pcgw::parse_infobox(&page.wikitext);
-        fetched.title = Some(page.title.clone());
-        fetched.pcgamingwiki_page = Some(page.title.clone());
-        fetched.developers = infobox.developers;
-        fetched.publishers = infobox.publishers;
-        fetched.genres = infobox.genres;
-        fetched.release_date = infobox.release_date;
-        fetched.steam_app_id = infobox.steam_app_id;
-        fetched.save_locations = pcgw::parse_save_locations(&page.wikitext);
-        wiki_cover = infobox.cover_file;
-    }
-
-    // An admin-set Steam id wins over the wiki's.
-    let steam_app_id = game.steam_app_id.or(fetched.steam_app_id);
-    fetched.steam_app_id = steam_app_id;
-    let mut found_on_steam = false;
-    if let Some(app_id) = steam_app_id {
-        if let Some(details) = steam::app_details(http, app_id).await? {
-            found_on_steam = true;
-            fetched.description = details.description;
-            fetched.developers = details.developers.or(fetched.developers);
-            fetched.publishers = details.publishers.or(fetched.publishers);
-            fetched.genres = details.genres.or(fetched.genres);
-            fetched.release_date = details.release_date.or(fetched.release_date);
-        }
-        fetched.cover = download_image(http, &steam::cover_url(app_id)).await;
-        fetched.banner = match download_image(http, &steam::banner_url(app_id)).await {
-            Some(bytes) => Some(bytes),
-            None => download_image(http, &steam::header_url(app_id)).await,
-        };
-    }
-
-    if fetched.cover.is_none() {
-        if let Some(file) = wiki_cover {
-            if let Some(url) = pcgw::image_url(http, &file, COVER_WIDTH).await? {
-                fetched.cover = download_image(http, &url).await;
-            }
-        }
-    }
-
-    if page.is_none() && !found_on_steam {
-        return Ok(None);
-    }
-    Ok(Some(fetched))
 }
 
 /// Download an image, returning `None` (and logging) on any problem: missing
