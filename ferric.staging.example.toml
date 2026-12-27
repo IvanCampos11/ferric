@@ -1,0 +1,39 @@
+# Config for a staging instance (see docs/STAGING.md). Start from your real
+# ferric.toml and change only what is below. What matters most: every store
+# points at the staging bucket, nothing posts to the real webhook, and the
+# library is not writable (see the compose file).
+
+[server]
+host = "0.0.0.0"
+public_url = "http://localhost:8081"
+
+# Same id as in production, so a database copied from production finds its
+# stores under the same name, but this one is the staging bucket.
+# A store in this file wins over a store with the same id in the database.
+[[storage]]
+id = "b2"
+kind = "s3"
+bucket = "my-ferric-STAGING"        # not the production bucket
+endpoint = "https://s3.us-west-004.backblazeb2.com"
+region = "us-west-004"
+prefix = "staging/"                 # extra safety if the bucket is shared
+# Credentials come from FERRIC_STORAGE_B2_* in the compose file.
+
+[saves]
+storage = "b2"
+
+[artwork]
+storage = "b2"
+
+[backup]
+storage = "b2"
+interval_hours = 24
+keep = 3
+
+# The same ids and paths as production, or the copied database won't match.
+[[library]]
+id = "main"
+path = "/games"
+# storage = "b2"      # if production keeps this library's files in a store
+
+# No [notifications] section: staging must not post to the real webhook.
