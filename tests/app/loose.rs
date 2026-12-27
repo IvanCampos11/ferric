@@ -217,6 +217,11 @@ async fn deleting_a_loose_game_removes_only_its_files() {
         )
         .await;
     assert_eq!(location(&response), "/admin/games");
+    // A loose game's files go when it is removed for good.
+    assert!(app.library_path().join("gba/Sky Pilot.gba").exists());
+    ferric::library::trash::purge_game(&app.pool, &app.config(), &app.stores(), &sky.id)
+        .await
+        .unwrap();
     assert!(!app.library_path().join("gba/Sky Pilot.gba").exists());
     assert!(app.library_path().join("gba/Moss Garden.gba").exists());
 
@@ -227,6 +232,9 @@ async fn deleting_a_loose_game_removes_only_its_files() {
         &[("confirm", &moss.slug)],
     )
     .await;
+    ferric::library::trash::purge_game(&app.pool, &app.config(), &app.stores(), &moss.id)
+        .await
+        .unwrap();
     scan(&app).await;
     assert!(ferric::library::list_games(&app.pool, true)
         .await
