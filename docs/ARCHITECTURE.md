@@ -24,7 +24,7 @@ modules. Read it before opening a feature PR.
 | `src/metadata/` | Descriptions, artwork and save locations, behind the `MetadataProvider` and `Supplement` traits. |
 | `src/assets.rs` | Cover art and banners, named by SHA-256. |
 | `src/integrity/` | Re-hashing and bucket listing checks. |
-| `src/backup.rs`, `src/upgrade.rs` | Scheduled backups, full exports, copies taken before an upgrade. |
+| `src/backup.rs`, `src/upgrade.rs`, `src/drill.rs` | Scheduled backups, full exports, copies taken before an upgrade, and the restore drill that checks the newest backup. |
 | `src/reports/` | Problem reports from clients. |
 | `src/notify/` | Webhook messages and free-space checks. |
 | `src/admin/` | Admin pages, one file per sidebar section. Pages call into the modules above; they don't hold rules of their own. |

@@ -288,6 +288,12 @@ backups leave that file out on purpose, so a leaked backup doesn't leak
 credentials; keep a copy of it, or re-enter the secrets after a restore
 (`ferric backup <folder>` exports include it).
 
+To check that your backups can actually be restored, run
+`ferric restore-drill`: it restores the newest database backup into a
+temporary folder, runs the integrity check and reads a sample of saves and
+game data back from the stores, without touching live data. See
+[docs/RESTORE.md](docs/RESTORE.md).
+
 **In `ferric.toml`** (local folders, or buckets if you prefer config files):
 
 ```toml
