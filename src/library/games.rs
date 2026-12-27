@@ -8,7 +8,7 @@ pub async fn list_games(pool: &SqlitePool, include_archived: bool) -> Result<Vec
             (SELECT GROUP_CONCAT(DISTINCT v.platform) FROM game_versions v
              WHERE v.game_id = g.id AND v.manifest_status = 'ready' AND v.damaged = 0) AS platforms
          FROM games g
-         WHERE ? OR g.archived_at IS NULL
+         WHERE g.deleted_at IS NULL AND (? OR g.archived_at IS NULL)
          ORDER BY g.title COLLATE NOCASE",
         prefixed(GAME_COLUMNS, "g")
     )))
@@ -320,7 +320,8 @@ pub async fn set_game_archived(pool: &SqlitePool, id: &str, archived: bool) -> R
     Ok(())
 }
 
-/// Remove a game, its versions and its play history from Ferric. With
+/// Remove a game, its versions and its play history from Ferric for good
+/// (games in the trash are removed by the cleanup, see `trash`). With
 /// `delete_files`, its folder is deleted from the library too; otherwise the
 /// folder stays and auto-import skips it until someone imports it by hand.
 pub async fn delete_game(
@@ -331,7 +332,11 @@ pub async fn delete_game(
     delete_files: bool,
 ) -> Result<()> {
     let game = get_game(pool, id).await?;
-    let dir = game_dir(config, &game);
+    // A game in the trash may have had its folder moved aside.
+    let dir = match &game.trash_dir {
+        Some(name) => trash::trashed_path(config, &game.library_id, name),
+        None => game_dir(config, &game),
+    };
     let loose_files = match game.loose_dir {
         Some(_) => Some(loose::game_files(pool, &game.id).await?),
         None => None,

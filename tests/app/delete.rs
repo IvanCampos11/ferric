@@ -83,6 +83,13 @@ async fn deleting_a_game_keeps_files_and_stops_auto_import() {
     let response = app.post_form(&uri, &[("confirm", &game.slug)]).await;
     assert_eq!(location(&response), "/admin/games");
     assert!(games(&app).await.is_empty());
+    assert!(
+        cover_path.exists(),
+        "artwork stays while the game is in the trash"
+    );
+    library::trash::purge_game(&app.pool, &app.config(), &app.stores(), &game.id)
+        .await
+        .unwrap();
     assert!(!cover_path.exists(), "unused artwork is removed");
     assert!(app.library_path().join("Doomed/v1/game").exists());
     let (status, _) = app.get_text(&format!("/admin/games/{}", game.id)).await;
@@ -131,9 +138,18 @@ async fn deleting_a_game_with_its_files() {
         .await;
     assert_eq!(location(&response), "/admin/games");
     assert!(!app.library_path().join("Gone").exists());
+    // The folder waits in the library's trash folder until the game is
+    // removed for good.
+    let trash = app.library_path().join(".ferric-trash");
+    assert_eq!(std::fs::read_dir(&trash).unwrap().count(), 1);
     assert!(app.library_path().join("Stays/v1/game").exists());
     let titles: Vec<String> = games(&app).await.into_iter().map(|g| g.title).collect();
     assert_eq!(titles, vec!["Stays"]);
+
+    library::trash::purge_game(&app.pool, &app.config(), &app.stores(), &gone.id)
+        .await
+        .unwrap();
+    assert_eq!(std::fs::read_dir(&trash).unwrap().count(), 0);
 
     // Nothing is left on the ignore list: a new folder with that name is
     // imported normally.
@@ -177,4 +193,39 @@ async fn deleted_versions_are_not_re_imported() {
     assert_eq!(version_names(&app, &game.id).await, vec!["v1", "v2"]);
     let ignored = library::ignored_folders(&app.pool, "main").await.unwrap();
     assert!(ignored.is_empty(), "{ignored:?}");
+}
+
+#[rocket::async_test]
+async fn restoring_a_game_moves_its_folder_back() {
+    let app = TestApp::new().await;
+    app.user("admin", true).await;
+    app.login("admin").await;
+    describe(&app, "Back", &["v1"]);
+    scan(&app).await;
+    let game = games(&app).await.remove(0);
+
+    let uri = format!("/admin/games/{}/delete", game.id);
+    app.post_form(&uri, &[("confirm", &game.slug), ("delete_files", "true")])
+        .await;
+    assert!(!app.library_path().join("Back").exists());
+    assert!(games(&app).await.is_empty());
+    let (_, page) = app.get_text("/admin/trash").await;
+    assert!(page.contains("Back"), "{page}");
+
+    // A new folder with the same name blocks the restore; nothing is lost.
+    app.write_file("Back/other", b"x");
+    let response = app
+        .post_form(&format!("/admin/trash/games/{}/restore", game.id), &[])
+        .await;
+    assert_eq!(location(&response), "/admin/trash");
+    assert!(games(&app).await.is_empty());
+    std::fs::remove_dir_all(app.library_path().join("Back")).unwrap();
+
+    let response = app
+        .post_form(&format!("/admin/trash/games/{}/restore", game.id), &[])
+        .await;
+    assert_eq!(location(&response), format!("/admin/games/{}", game.id));
+    assert!(app.library_path().join("Back/v1/game").exists());
+    assert_eq!(version_names(&app, &game.id).await, vec!["v1"]);
+    assert_eq!(games(&app).await.len(), 1);
 }

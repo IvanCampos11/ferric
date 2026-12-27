@@ -2,7 +2,8 @@
 //!
 //! * library scans every `scan.interval_minutes` (auto-import)
 //! * hourly cleanup: expired sessions and pairing requests, idle uploads,
-//!   orphaned save snapshots and stale temporary files, old problem reports
+//!   orphaned save snapshots and stale temporary files, old problem reports,
+//!   games and users that have been in the trash long enough
 //! * daily removal of game data (chunks and packs) nothing uses any more
 //! * database backups every `backup.interval_hours`
 //! * integrity checks every `integrity.interval_hours`
@@ -121,6 +122,15 @@ pub async fn cleanup(state: &AppState) {
     }
     if let Err(error) = crate::library::cleanup::prune_all(&state.pool, &state.config).await {
         tracing::warn!(%error, "removing old versions failed");
+    }
+    let keep_days = state.config.trash.keep_days;
+    if let Err(error) =
+        crate::library::trash::purge_due(&state.pool, &state.config, &state.stores, keep_days).await
+    {
+        tracing::warn!(%error, "emptying the trash of games failed");
+    }
+    if let Err(error) = crate::auth::trash::purge_due(&state.pool, keep_days).await {
+        tracing::warn!(%error, "emptying the trash of users failed");
     }
 }
 

@@ -43,6 +43,7 @@
             {% else %}
             <form method="post" action="/admin/users/{{ u.id }}/disable"><button type="submit" class="small danger" title="Signs them out everywhere and revokes their devices">Disable</button></form>
             {% endif %}
+            <a class="button small danger" href="/admin/users/{{ u.id }}/delete">Delete</a>
           {% endif %}
         </td>
       </tr>

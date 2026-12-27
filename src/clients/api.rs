@@ -298,10 +298,11 @@ pub async fn library_list(state: &State<AppState>, auth: ClientAuth) -> Result<J
     Ok(Json(games))
 }
 
-/// A game visible to clients: exists and isn't archived.
+/// A game visible to clients: exists and is neither archived nor in the
+/// trash.
 pub(crate) async fn visible_game(state: &AppState, id: &str) -> Result<Game> {
     let game = library::get_game(&state.pool, id).await?;
-    if game.archived_at.is_some() {
+    if game.archived_at.is_some() || game.deleted_at.is_some() {
         return Err(Error::NotFound);
     }
     Ok(game)

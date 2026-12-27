@@ -94,10 +94,12 @@ pub async fn start(pool: SqlitePool, config: Arc<Config>, stores: Stores) -> Res
         .map_err(|error| crate::error::Error::Internal(format!("http client: {error}")))?;
 
     let (sender, mut receiver) = mpsc::unbounded_channel::<Job>();
-    let pending: Vec<String> =
-        sqlx::query_scalar("SELECT id FROM games WHERE metadata_status = 'pending'")
-            .fetch_all(&pool)
-            .await?;
+    let pending: Vec<String> = sqlx::query_scalar(
+        "SELECT id FROM games
+             WHERE metadata_status = 'pending' AND deleted_at IS NULL",
+    )
+    .fetch_all(&pool)
+    .await?;
     for game_id in pending {
         let _ = sender.send(Job {
             game_id,
@@ -128,6 +130,7 @@ async fn run(
     job: &Job,
 ) -> Result<()> {
     let game = match library::get_game(pool, &job.game_id).await {
+        Ok(game) if game.deleted_at.is_some() => return Ok(()),
         Ok(game) => game,
         Err(crate::error::Error::NotFound) => return Ok(()),
         Err(error) => return Err(error),

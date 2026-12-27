@@ -7,6 +7,7 @@
 //! * `uploads`: uploads in progress from desktop clients
 //! * `problems`: problems reported by desktop clients
 //! * `users`: accounts and invites
+//! * `trash`: deleted games and users, restore or remove now
 //! * `storage`: stores and backups
 
 mod cleanup;
@@ -15,6 +16,7 @@ mod libraries;
 mod overview;
 mod problems;
 mod storage;
+mod trash;
 mod uploads;
 mod users;
 mod versions;
@@ -35,6 +37,13 @@ pub fn routes() -> Vec<Route> {
         games::unarchive_game,
         games::delete_game,
         games::update_save_locations,
+        trash::trash_page,
+        trash::restore_game,
+        trash::purge_game,
+        trash::restore_user,
+        trash::purge_user,
+        trash::delete_user_page,
+        trash::delete_user,
         versions::import_version,
         versions::update_version,
         versions::make_current,

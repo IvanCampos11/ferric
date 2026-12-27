@@ -51,7 +51,7 @@ pub async fn by_game(pool: &SqlitePool, user_id: &str) -> Result<Vec<GameSaves>>
     let rows: Vec<SnapshotRow> = sqlx::query_as(AssertSqlSafe(format!(
         "SELECT g.title AS game_title, g.slug AS game_slug, {columns}
          FROM save_snapshots s JOIN games g ON g.id = s.game_id
-         WHERE s.user_id = ? AND s.damaged = 0
+         WHERE s.user_id = ? AND s.damaged = 0 AND g.deleted_at IS NULL
          ORDER BY g.title COLLATE NOCASE, g.id, s.seq DESC"
     )))
     .bind(user_id)

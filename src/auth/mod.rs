@@ -3,6 +3,7 @@
 pub mod guards;
 pub mod password;
 pub mod routes;
+pub mod trash;
 
 use serde::Serialize;
 use sqlx::AssertSqlSafe;
@@ -154,7 +155,7 @@ pub async fn find_user_by_username(pool: &SqlitePool, username: &str) -> Result<
 
 pub async fn list_users(pool: &SqlitePool) -> Result<Vec<User>> {
     Ok(sqlx::query_as(AssertSqlSafe(format!(
-        "SELECT {USER_COLUMNS} FROM users ORDER BY username"
+        "SELECT {USER_COLUMNS} FROM users WHERE deleted_at IS NULL ORDER BY username"
     )))
     .fetch_all(pool)
     .await?)
