@@ -34,7 +34,8 @@ scheduled database backups. Run through it once as a drill before you need it.
 4. **Check storage:** `docker exec <container> ferric storage check`, or
    Admin → Storage. Every store should read and write. If an S3 store shows
    as broken, re-enter its secret key there (you didn't have `secret.key`).
-5. **Verify** before telling people it's back:
+5. **Verify** before telling people it's back (the restore drill below does
+   part of this by command, once the first backup exists on the new server):
    - the library lists every game and version;
    - install (or verify) one game in Ferric Desktop: every chunk is checked
      against its hash, so a successful install proves the data is intact;
@@ -60,7 +61,49 @@ cloud save and all artwork, checking each file's hash, laid out like a data
 directory. Restore it by using that folder as `data_dir`. Useful before
 moving servers, or if saves/artwork live on a local disk.
 
+## Restore drill
+
+`ferric restore-drill` rehearses the database half of a restore without a
+spare machine. Run it after setting up backups, after changing storage or
+backup settings, and every month or so:
+
+```sh
+docker exec <container> ferric restore-drill
+```
+
+It downloads the newest database backup from the `[backup]` store into a
+temporary folder, opens and migrates it the way a restore would, and checks:
+
+- SQLite's integrity check passes;
+- the row counts (users, clients, games, versions, blobs, cloud saves, play
+  sessions) look like your server;
+- a random sample of cloud saves and game blobs (5 of each by default) can be
+  read from the stores the backup names, and each matches its SHA-256;
+- `secret.key` is in the data folder (a warning if not).
+
+It never writes to the live database or to any store, and deletes the
+temporary folder when it finishes. If anything is wrong it prints
+`PROBLEM:` lines and exits with status 1, so it can run from cron or a
+monitoring check. Options:
+
+| Option | Default | |
+| --- | --- | --- |
+| `--sample N` | 5 | Cloud saves and game blobs to read back (each). |
+| `--max-mib N` | 256 | Stop reading samples after this much data (matters for buckets that charge for downloads). |
+| `--work-dir DIR` | system temp folder | Where the scratch copy goes. It needs room for one copy of the database. |
+
+Stores added on the admin page are stored in the database itself,
+so the drill can only look for the backup itself in stores defined in
+`ferric.toml`. Use one of those for `[backup] storage`.
+
+The drill checks that the backup and the data it points at are usable. It
+doesn't replace the full walk-through above on a spare machine once, to
+check your compose file, DNS and certificates.
+
 ## Drill log
+
+Record each full rehearsal (the steps above on another machine) here. The
+`restore-drill` command is for the regular check and doesn't need an entry.
 
 | Date | Backup used | Result | Notes |
 | --- | --- | --- | --- |

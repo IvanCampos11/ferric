@@ -36,6 +36,19 @@ fn is_backup_key(key: &str) -> bool {
         .is_some_and(|name| name.starts_with("ferric-") && name.ends_with(".db"))
 }
 
+/// The newest database backup in the `[backup]` store: its key and when it
+/// was made. Keys sort by time.
+pub async fn latest_backup(stores: &Stores) -> Result<Option<(String, OffsetDateTime)>> {
+    Ok(stores
+        .backups()
+        .list(PREFIX)
+        .await?
+        .into_iter()
+        .filter(|object| is_backup_key(&object.key))
+        .max_by(|a, b| a.key.cmp(&b.key))
+        .map(|object| (object.key, object.modified)))
+}
+
 /// Back up the database to the `[backup]` store now and prune old backups.
 /// Returns the new backup's key.
 pub async fn run(pool: &SqlitePool, config: &Config, stores: &Stores) -> Result<String> {

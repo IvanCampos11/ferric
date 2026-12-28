@@ -7,6 +7,7 @@ pub mod backup;
 pub mod clients;
 pub mod config;
 pub mod db;
+pub mod drill;
 pub mod error;
 pub mod integrity;
 pub mod jobs;

@@ -53,6 +53,21 @@ enum Command {
     /// Print the manifest Ferric builds for a folder (as JSON), e.g. to
     /// check a desktop client's own manifest code against
     Manifest { folder: PathBuf },
+    /// Restore the newest database backup into a temporary folder and check
+    /// it (integrity, row counts, a sample of saves and game data read back
+    /// from the stores). Doesn't touch the live database or any store.
+    /// Exits with 1 if something is wrong.
+    RestoreDrill {
+        /// Cloud saves and game blobs to read back (each)
+        #[arg(long, default_value_t = 5)]
+        sample: usize,
+        /// Stop reading samples after this many MiB
+        #[arg(long, default_value_t = 256)]
+        max_mib: u64,
+        /// Folder for the scratch copy (default: the system temp folder)
+        #[arg(long)]
+        work_dir: Option<PathBuf>,
+    },
     /// Check or reorganise storage (local folders and S3 buckets)
     #[command(subcommand)]
     Storage(StorageCommand),
@@ -149,9 +164,27 @@ async fn run(cli: Cli) -> Result<()> {
         return Ok(());
     }
 
+    if let Command::RestoreDrill {
+        sample,
+        max_mib,
+        work_dir,
+    } = &command
+    {
+        let options = ferric::drill::Options {
+            sample: *sample,
+            max_mib: *max_mib,
+            work_dir: work_dir.clone(),
+        };
+        let report = ferric::drill::run(&config, &options).await?;
+        println!("{}", report.render());
+        if !report.passed() {
+            std::process::exit(1);
+        }
+        return Ok(());
+    }
     let pool = ferric::upgrade::open(&config).await?;
     match command {
-        Command::Serve | Command::Manifest { .. } => unreachable!(),
+        Command::Serve | Command::Manifest { .. } | Command::RestoreDrill { .. } => unreachable!(),
         Command::Migrate => println!("database is up to date"),
 
         Command::User(UserCommand::Create {
