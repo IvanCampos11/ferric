@@ -178,6 +178,10 @@ pub async fn game_page(
         .find(|key| Some(*key) == tab)
         .unwrap_or("versions");
     let game = library::get_game(&state.pool, id).await?;
+    if game.deleted_at.is_some() {
+        // In the trash: restore it from there first.
+        return Err(Error::NotFound);
+    }
     let library_storage = state.stores.library_storage(&game.library_id);
     let mut versions = Vec::new();
     for version in library::list_versions(&state.pool, id).await? {
@@ -226,6 +230,8 @@ pub async fn game_page(
         Some(store) => format!("{} · storage {store}", game.library_id),
         None => game.library_id.clone(),
     };
+    let (save_count, save_players) =
+        library::trash::game_save_counts(&state.pool, &game.id).await?;
     Ok(Template::render(
         "admin/game",
         context! {
@@ -251,6 +257,9 @@ pub async fn game_page(
             platforms,
             channels,
             metadata_enabled: state.metadata.is_enabled(),
+            save_count,
+            save_players,
+            trash_days: state.config.trash.keep_days,
             flash: flash_view(flash),
         },
     ))
@@ -439,26 +448,22 @@ pub async fn delete_game(
             )),
         );
     }
-    if let Err(error) = library::delete_game(
-        &state.pool,
-        &state.config,
-        &state.stores,
-        id,
-        form.delete_files,
-    )
-    .await
+    if let Err(error) =
+        library::trash::trash_game(&state.pool, &state.config, id, form.delete_files).await
     {
-        // The game may already be gone (files failed to delete): go home.
-        return flash_error("/admin/games", error);
+        return flash_error(back, error);
     }
     let files = if form.delete_files {
-        "Its folder was deleted from the library."
+        "Its folder was moved to the library's trash folder."
     } else {
-        "Its folder was left on disk and won't be re-imported automatically."
+        "Its folder was left where it is."
     };
     flash_success(
         "/admin/games",
-        format!("Deleted \"{}\". {files}", game.title),
+        format!(
+            "\"{}\" is in the trash. {files} Restore it under Admin > Trash within {} days.",
+            game.title, state.config.trash.keep_days
+        ),
     )
 }
 

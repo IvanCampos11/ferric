@@ -1,0 +1,20 @@
+{% extends "admin/layout" %}
+{% block admin %}
+<div class="breadcrumbs"><a href="/admin/users">Users</a> / Delete {{ account.username }}</div>
+<section class="panel danger">
+  <div class="panel-head"><h2>Delete user {{ account.username }}</h2></div>
+  <form method="post" action="/admin/users/{{ account.id }}/delete">
+    <div class="setting">
+      <div>
+        <h3>Move {{ account.display_name }} to the trash</h3>
+        <p class="help">They are signed out everywhere and their paired devices stop working. Their account, cloud saves and play history are kept for {{ keep_days }} days; restore them under Trash until then. After that the account is removed for good.</p>
+        {% if save_count > 0 %}<p class="help"><strong>{{ save_count }} cloud save{% if save_count != 1 %}s{% endif %} for {{ save_games }} game{% if save_games != 1 %}s{% endif %}</strong> will be deleted with the account when it is removed for good (their files are kept another 30 days after that).</p>{% endif %}
+      </div>
+    </div>
+    <div class="form-actions">
+      <a class="button secondary" href="/admin/users">Cancel</a>
+      <button type="submit" class="danger solid">Delete user{% if save_count > 0 %} and {{ save_count }} cloud save{% if save_count != 1 %}s{% endif %}{% endif %}</button>
+    </div>
+  </form>
+</section>
+{% endblock admin %}

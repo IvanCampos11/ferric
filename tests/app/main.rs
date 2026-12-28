@@ -23,6 +23,7 @@ mod saves;
 mod scan;
 mod storage;
 mod storage_admin;
+mod trash;
 mod updates;
 mod upgrade;
 mod uploads;

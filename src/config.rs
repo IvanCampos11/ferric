@@ -36,6 +36,8 @@ pub struct Config {
     pub scan: ScanConfig,
     pub metadata: MetadataConfig,
     pub saves: SavesConfig,
+    /// Deleted games and users wait in the trash before they are removed.
+    pub trash: TrashConfig,
     pub artwork: ArtworkConfig,
     pub backup: BackupConfig,
     pub integrity: IntegrityConfig,
@@ -130,6 +132,20 @@ impl Default for SavesConfig {
             storage: crate::storage::LOCAL.into(),
             quota_mib: 2048,
         }
+    }
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct TrashConfig {
+    /// Days a deleted game or user stays in the trash (Admin → Trash) before
+    /// the cleanup removes it for good. 0 removes it at the next cleanup.
+    pub keep_days: u32,
+}
+
+impl Default for TrashConfig {
+    fn default() -> Self {
+        Self { keep_days: 30 }
     }
 }
 
@@ -292,6 +308,7 @@ impl Default for Config {
             scan: ScanConfig::default(),
             metadata: MetadataConfig::default(),
             saves: SavesConfig::default(),
+            trash: TrashConfig::default(),
             artwork: ArtworkConfig::default(),
             backup: BackupConfig::default(),
             integrity: IntegrityConfig::default(),

@@ -57,7 +57,7 @@ pub async fn game_page(
     flash: Option<FlashMessage<'_>>,
 ) -> Result<Template> {
     let game = super::get_game_by_slug(&state.pool, slug).await?;
-    if game.archived_at.is_some() && !user.is_admin {
+    if game.deleted_at.is_some() || (game.archived_at.is_some() && !user.is_admin) {
         return Err(Error::NotFound);
     }
     let versions: Vec<_> = super::list_versions(&state.pool, &game.id)

@@ -71,8 +71,9 @@ pub async fn overview(
     let pool = &state.pool;
     let week_ago = now() - time::Duration::days(7);
     let totals = Totals {
-        games: scalar(pool, "SELECT COUNT(*) FROM games WHERE archived_at IS NULL").await?,
-        archived_games: scalar(pool, "SELECT COUNT(*) FROM games WHERE archived_at IS NOT NULL")
+        games: scalar(pool, "SELECT COUNT(*) FROM games WHERE archived_at IS NULL AND deleted_at IS NULL").await?,
+        archived_games: scalar(pool, "SELECT COUNT(*) FROM games WHERE archived_at IS NOT NULL AND deleted_at IS NULL",
+        )
             .await?,
         versions_ready: scalar(
             pool,
@@ -137,7 +138,8 @@ pub async fn overview(
         });
     }
     let no_versions: Vec<(String, String)> = sqlx::query_as(
-        "SELECT g.id, g.title FROM games g WHERE g.archived_at IS NULL AND NOT EXISTS (
+        "SELECT g.id, g.title FROM games g
+         WHERE g.archived_at IS NULL AND g.deleted_at IS NULL AND NOT EXISTS (
              SELECT 1 FROM game_versions v WHERE v.game_id = g.id AND v.manifest_status = 'ready'
                  AND v.damaged = 0)
          ORDER BY g.title",

@@ -57,6 +57,14 @@ storage = "local"
 # Where cover art and banners go: "local" or a [[storage]] id.
 storage = "local"
 
+[trash]
+# Deleting a game or a user (Admin → Games, Admin → Users) moves it to Admin →
+# Trash first. Versions, artwork, play history and cloud saves stay until it
+# has been there this many days, and restoring brings everything back. Then
+# it is removed for good; the files of its cloud saves are kept another 30
+# days. 0 removes at the next hourly cleanup.
+keep_days = 30
+
 [integrity]
 # Hours between integrity checks (0 = only when you press "Check now" under
 # Admin → Storage). Game folders and local stores are re-hashed; buckets are

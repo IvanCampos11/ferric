@@ -288,16 +288,17 @@
     <div class="setting">
       <div>
         <h3>Remove {{ game.title }} from Ferric</h3>
-        <p class="help">Deletes all versions, artwork and everyone's play history. Players who installed it keep their local files. To only hide it, archive it instead.</p>
+        <p class="help">Moves the game to the trash. It disappears from the library for everyone, but its versions, artwork, play history and cloud saves are kept for {{ trash_days }} days, and you can restore it under Trash until then. After that it is removed for good. Players who installed it keep their local files. To only hide it, archive it instead.</p>
+        {% if save_count > 0 %}<p class="help"><strong>{{ save_count }} cloud save{% if save_count != 1 %}s{% endif %} from {{ save_players }} player{% if save_players != 1 %}s{% endif %}</strong> will be deleted with the game when it is removed for good (their files are kept another 30 days after that).</p>{% endif %}
       </div>
       <div class="stack">
-        <label class="check"><input type="checkbox" name="delete_files" value="true"> Also delete the folder <code>{{ game.folder }}</code> from the library on disk</label>
-        <p class="hint">If you keep the folder, it stays listed under Libraries but isn't re-imported automatically.</p>
+        <label class="check"><input type="checkbox" name="delete_files" value="true"> Also delete the folder <code>{{ game.folder }}</code> from the library on disk (it is moved to <code>.ferric-trash</code> and removed with the game)</label>
+        <p class="hint">If you keep the folder, it stays where it is and isn't re-imported automatically.</p>
         <label><span>Type <code>{{ game.slug }}</code> to confirm</span>
           <input name="confirm" required autocomplete="off" spellcheck="false"></label>
       </div>
     </div>
-    <div class="form-actions"><button type="submit" class="danger solid">Delete game</button></div>
+    <div class="form-actions"><button type="submit" class="danger solid">Delete game{% if save_count > 0 %} and {{ save_count }} cloud save{% if save_count != 1 %}s{% endif %}{% endif %}</button></div>
   </form>
 </section>
 {% endif %}

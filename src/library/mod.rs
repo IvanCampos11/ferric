@@ -17,6 +17,7 @@ mod playtime;
 pub mod routes;
 pub mod scan;
 pub mod spec;
+pub mod trash;
 mod versions;
 pub mod worker;
 
@@ -188,6 +189,13 @@ pub struct Game {
     /// folder holding it, relative to the library ("" for the library
     /// itself). `folder` is then the file's path inside the library.
     pub loose_dir: Option<String>,
+    /// Set while the game is in the trash (see `trash`).
+    #[serde(with = "time::serde::rfc3339::option")]
+    pub deleted_at: Option<OffsetDateTime>,
+    /// Its files are deleted too when it is removed for good.
+    pub deleted_files: bool,
+    /// Where its folder was moved to inside the library's trash folder.
+    pub trash_dir: Option<String>,
 }
 
 impl Game {
@@ -342,7 +350,8 @@ const GAME_COLUMNS: &str =
     "id, slug, title, title_is_custom, description, library_id, folder, developers, \
      publishers, genres, release_date, steam_app_id, title_id, pcgamingwiki_page, wikipedia_page, cover_image, \
      banner_image, save_locations_json, save_locations_custom, metadata_status, metadata_error, metadata_fetched_at, \
-     created_at, updated_at, archived_at, keep_versions, loose_dir";
+     created_at, updated_at, archived_at, keep_versions, loose_dir, \
+     deleted_at, deleted_files, trash_dir";
 const VERSION_COLUMNS: &str = "id, game_id, name, platform, channel, is_current, \
      promote_when_ready, launch_command, setup_command, manifest_status, manifest_error, \
      total_size, created_at, content_store, content_error, index_generation, reindexing, \

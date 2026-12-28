@@ -1,0 +1,61 @@
+{% extends "admin/layout" %}
+{% block admin %}
+<div class="page-head">
+  <div>
+    <h1>Trash</h1>
+    <p class="subtitle">Deleted games and users wait here for {{ keep_days }} days before they are removed for good. Everything that belongs to them (versions, artwork, play history and cloud saves) stays until then, so restoring brings it all back.</p>
+  </div>
+</div>
+
+<section class="panel">
+  <div class="panel-head"><h2>Games</h2></div>
+  {% if games | length == 0 %}
+  <div class="empty"><p>No deleted games.</p></div>
+  {% else %}
+  <div class="table-wrap"><table>
+    <thead><tr><th>Game</th><th>Deleted</th><th>Removed for good on</th><th>Cloud saves</th><th></th></tr></thead>
+    <tbody>
+    {% for g in games %}
+      <tr>
+        <td><strong>{{ g.title }}</strong>
+          {% if g.trash_dir %}<div class="muted small">Folder moved to <code>.ferric-trash/{{ g.trash_dir }}</code></div>
+          {% elif g.deleted_files %}<div class="muted small">Its files are deleted with it</div>{% endif %}</td>
+        <td>{{ g.deleted_at | datetime }}</td>
+        <td>{{ g.purge_on }}</td>
+        <td>{{ g.saves }} from {{ g.players }} player{% if g.players != 1 %}s{% endif %}</td>
+        <td class="actions">
+          <form method="post" action="/admin/trash/games/{{ g.id }}/restore"><button type="submit" class="small secondary">Restore</button></form>
+          <form method="post" action="/admin/trash/games/{{ g.id }}/purge"><button type="submit" class="small danger" title="Removes the game{% if g.deleted_files %} and its files{% endif %} and its cloud saves now">Delete now</button></form>
+        </td>
+      </tr>
+    {% endfor %}
+    </tbody>
+  </table></div>
+  {% endif %}
+</section>
+
+<section class="panel">
+  <div class="panel-head"><h2>Users</h2></div>
+  {% if users | length == 0 %}
+  <div class="empty"><p>No deleted users.</p></div>
+  {% else %}
+  <div class="table-wrap"><table>
+    <thead><tr><th>User</th><th>Deleted</th><th>Removed for good on</th><th>Cloud saves</th><th></th></tr></thead>
+    <tbody>
+    {% for u in users %}
+      <tr>
+        <td><strong>{{ u.display_name }}</strong> <span class="muted small">{{ u.username }}</span></td>
+        <td>{{ u.deleted_at | datetime }}</td>
+        <td>{{ u.purge_on }}</td>
+        <td>{{ u.saves }} for {{ u.games }} game{% if u.games != 1 %}s{% endif %}</td>
+        <td class="actions">
+          <form method="post" action="/admin/trash/users/{{ u.id }}/restore"><button type="submit" class="small secondary">Restore</button></form>
+          <form method="post" action="/admin/trash/users/{{ u.id }}/purge"><button type="submit" class="small danger" title="Removes the account and its cloud saves now">Delete now</button></form>
+        </td>
+      </tr>
+    {% endfor %}
+    </tbody>
+  </table></div>
+  {% endif %}
+</section>
+{% endblock admin %}
