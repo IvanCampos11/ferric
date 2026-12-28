@@ -3,6 +3,9 @@
 # Local runtime state and config
 /data
 /ferric.toml
+/ferric.staging.toml
+/docker-compose.staging.yml
+/staging.env
 *.db
 *.db-shm
 *.db-wal

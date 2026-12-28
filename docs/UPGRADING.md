@@ -57,5 +57,8 @@ cloud save uploads, playtime) is only in `ferric.db.after-upgrade`. Cloud
 save and artwork *files* stay in their stores either way; a rolled-back
 database just doesn't know about the newest ones.
 
+To try an upgrade on a copy of your data first, see the staging guide
+(docs/STAGING.md).
+
 For restoring from the scheduled backups or a full `ferric backup <folder>`
 export, see the restore runbook (docs/RESTORE.md).

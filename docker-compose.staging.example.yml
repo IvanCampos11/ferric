@@ -1,0 +1,40 @@
+# A second Ferric for trying upgrades before they reach the main server.
+# Read docs/STAGING.md first: it must have its own data volume, its own
+# bucket and its own credentials, and it must never see the main server's.
+#
+#   cp ferric.staging.example.toml ferric.staging.toml   # then edit
+#   cp staging.env.example staging.env                   # then edit (not committed)
+#   docker compose -f docker-compose.staging.yml --env-file staging.env up -d
+#
+# The project name keeps its containers and volumes apart from the main
+# server's, even when both run on one machine.
+name: ferric-staging
+
+services:
+  ferric-staging:
+    # The release candidate you want to try (e.g. :edge, or a v1.2.0-rc.1 tag).
+    image: ${FERRIC_STAGING_IMAGE:-ghcr.io/OWNER/ferric:edge}
+    restart: unless-stopped
+    ports:
+      # Not the main server's port. Keep it off the public internet or put
+      # basic auth in front of it.
+      - "127.0.0.1:${FERRIC_STAGING_PORT:-8081}:8080"
+    environment:
+      FERRIC_CONFIG: /etc/ferric/ferric.toml
+      FERRIC_PUBLIC_URL: ${FERRIC_STAGING_URL:-http://localhost:8081}
+      # Credentials of the STAGING bucket's own key (one that can only reach
+      # that bucket). Never the production key. The id (here "b2") is the
+      # [[storage]] id in ferric.staging.toml, in upper case.
+      FERRIC_STORAGE_B2_ACCESS_KEY_ID: ${STAGING_B2_KEY_ID:?set the staging bucket key in staging.env}
+      FERRIC_STORAGE_B2_SECRET_ACCESS_KEY: ${STAGING_B2_SECRET:?set the staging bucket key in staging.env}
+      # No FERRIC_WEBHOOK_URL: staging must not post to the real channel.
+    volumes:
+      - ./ferric.staging.toml:/etc/ferric/ferric.toml:ro
+      - ferric-staging-data:/var/lib/ferric
+      # Read-only on purpose: "delete files" and uploads in staging must not
+      # be able to change the real game folders. Point it at the same games
+      # (or a small copy of them).
+      - ${FERRIC_STAGING_GAMES:-/path/to/your/games}:/games:ro
+
+volumes:
+  ferric-staging-data:
