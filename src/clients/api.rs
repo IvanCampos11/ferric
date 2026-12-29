@@ -175,7 +175,7 @@ pub fn me(state: &State<AppState>, auth: ClientAuth) -> Json<MeResponse> {
         server: ServerFeatures {
             version: env!("CARGO_PKG_VERSION"),
             api_version: info::API_VERSION,
-            capabilities: info::capabilities(&state.config),
+            capabilities: info::capabilities(&state.config, state.steamgriddb_key.get().is_some()),
             cloud_saves: state.config.saves.enabled,
             max_save_snapshot_bytes: state.config.saves.max_snapshot_bytes(),
         },

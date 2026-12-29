@@ -257,6 +257,18 @@ app ID and re-fetch (this replaces existing data), upload your own cover or
 banner, or edit any field. Set `[metadata] enabled = false` for a fully offline
 server.
 
+**SteamGridDB (optional).** With a free API key from
+https://www.steamgriddb.com/profile/preferences/api, covers (600×900) and
+banners come from SteamGridDB's community artwork first, for PC and console
+games alike. Enter the key under **Admin → Artwork**: it is stored encrypted,
+takes effect right away and can be replaced or removed there. Or set
+`FERRIC_STEAMGRIDDB_API_KEY` in the server's environment (or
+`steamgriddb_api_key` under `[metadata]`, which keeps the key in the file) and
+restart; a key saved on the admin page wins over both. With a key, game titles
+and Steam app IDs are sent to SteamGridDB too. Only static images not marked
+NSFW, humor or epilepsy are used. Games that already have artwork keep it until
+you press **Re-fetch**.
+
 Save locations use PCGamingWiki's path variables (`{localappdata}`,
 `{xdgdatahome}`, `{game}`, …). See [docs/client-api.md](docs/client-api.md#save-locations).
 PCGamingWiki content is CC BY-NC-SA 3.0, and Steam artwork belongs to its
@@ -284,7 +296,8 @@ stores the secret encrypted. *Where things go* then picks the store for cloud
 saves, artwork, backups and each library's games. Changes apply immediately,
 no restart, and override `ferric.toml`.
 
-Bucket secrets are encrypted with `data_dir/secret.key`. Scheduled database
+Bucket secrets (and a SteamGridDB key saved on the admin page) are encrypted
+with `data_dir/secret.key`. Scheduled database
 backups leave that file out on purpose, so a leaked backup doesn't leak
 credentials; keep a copy of it, or re-enter the secrets after a restore
 (`ferric backup <folder>` exports include it).
@@ -409,8 +422,8 @@ ferric [--config PATH] [COMMAND]
 
 All options with defaults are in [ferric.example.toml](ferric.example.toml).
 The config file is found via `--config`, `$FERRIC_CONFIG`, or `./ferric.toml`.
-`FERRIC_DATA_DIR`, `FERRIC_HOST`, `FERRIC_PORT`, `FERRIC_PUBLIC_URL` and
-`FERRIC_WEBHOOK_URL` override the file.
+`FERRIC_DATA_DIR`, `FERRIC_HOST`, `FERRIC_PORT`, `FERRIC_PUBLIC_URL`,
+`FERRIC_WEBHOOK_URL` and `FERRIC_STEAMGRIDDB_API_KEY` override the file.
 
 **Notifications.** With `[notifications] webhook_url` (or
 `FERRIC_WEBHOOK_URL`) set to a Discord-compatible webhook, Ferric posts a

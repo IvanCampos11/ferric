@@ -8,6 +8,8 @@ use std::path::{Path, PathBuf};
 
 use serde::Deserialize;
 
+pub use crate::metadata::config::MetadataConfig;
+
 #[derive(Debug, thiserror::Error)]
 pub enum ConfigError {
     #[error("could not read config file {path}: {source}")]
@@ -97,15 +99,6 @@ pub struct ScanConfig {
     /// for this many seconds, so a game that's still being copied in isn't
     /// indexed half-way.
     pub settle_seconds: u64,
-}
-
-#[derive(Debug, Clone, Deserialize)]
-#[serde(default, deny_unknown_fields)]
-pub struct MetadataConfig {
-    /// Fetch descriptions, artwork and save locations from PCGamingWiki and
-    /// the Steam store when games are imported. This sends game titles to
-    /// those services; turn it off for a fully offline server.
-    pub enabled: bool,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -354,12 +347,6 @@ impl Default for ScanConfig {
     }
 }
 
-impl Default for MetadataConfig {
-    fn default() -> Self {
-        Self { enabled: true }
-    }
-}
-
 impl Config {
     pub fn load(explicit_path: Option<&Path>) -> Result<Self, ConfigError> {
         let path = explicit_path
@@ -408,6 +395,8 @@ impl Config {
         }
         self.notifications
             .apply_env(std::env::var("FERRIC_WEBHOOK_URL").ok());
+        self.metadata
+            .apply_env(std::env::var("FERRIC_STEAMGRIDDB_API_KEY").ok());
         // Keep bucket credentials out of the config file if you like:
         // FERRIC_STORAGE_<ID>_ACCESS_KEY_ID / FERRIC_STORAGE_<ID>_SECRET_ACCESS_KEY
         for storage in &mut self.storage {

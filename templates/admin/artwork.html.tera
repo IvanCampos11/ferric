@@ -1,0 +1,40 @@
+{% extends "admin/layout" %}
+{% block admin %}
+<div class="page-head">
+  <div>
+    <h1>Artwork</h1>
+    <p class="subtitle">SteamGridDB can supply covers and banners for PC and console games, ahead of the other sources.</p>
+  </div>
+</div>
+
+{% if unreadable %}<div class="flash flash-error" role="alert">The saved key can't be decrypted (was the database restored without <code>secret.key</code>?). Enter it again or remove it.</div>{% endif %}
+{% if not lookups_enabled %}<div class="flash flash-error" role="alert">Metadata lookups are switched off (<code>[metadata] enabled = false</code>), so SteamGridDB isn't used.</div>{% endif %}
+
+<section class="panel">
+  <div class="panel-head">
+    <div><h2>SteamGridDB</h2><p class="muted small">
+      {% if source == "admin" %}Using the key saved on this page.
+      {% elif source == "config" %}Using the key from <code>ferric.toml</code> or <code>FERRIC_STEAMGRIDDB_API_KEY</code>. A key saved here takes its place.
+      {% else %}No key, so SteamGridDB isn't used.{% endif %}
+    </p></div>
+    {% if source == "missing" %}<span class="badge">off</span>{% else %}<span class="badge ok">key set</span>{% endif %}
+  </div>
+  <form method="post" action="/admin/artwork/steamgriddb">
+    <div class="setting">
+      <div><h3>API key</h3><p class="help">Free from <a href="https://www.steamgriddb.com/profile/preferences/api" rel="noreferrer noopener" target="_blank">your SteamGridDB preferences</a>. It's encrypted before it's stored and is never shown again. With a key, game titles and Steam app IDs are sent to SteamGridDB.</p></div>
+      <div><input type="password" name="api_key" required maxlength="200" autocomplete="new-password" spellcheck="false" aria-label="API key" placeholder="{% if saved %}type a new one to replace it{% endif %}"></div>
+    </div>
+    <div class="form-actions">
+      <button type="submit">{% if saved %}Replace key{% else %}Save key{% endif %}</button>
+    </div>
+  </form>
+  {% if saved %}
+  <form method="post" action="/admin/artwork/steamgriddb/delete">
+    <div class="form-actions">
+      <button type="submit" class="danger">Remove saved key</button>
+    </div>
+  </form>
+  {% endif %}
+</section>
+<p class="muted small">Games that already have artwork keep it until you press <strong>Re-fetch</strong> on their page.</p>
+{% endblock admin %}

@@ -5,6 +5,8 @@
 //! * A [`Supplement`] runs afterwards and fills whatever is still empty (or
 //!   finds the game when no provider did), unless the provider said its
 //!   result is complete.
+//! * Artwork sources (also [`Supplement`]s) always run last and may replace
+//!   the art found so far.
 //!
 //! A new source (IGDB, say) implements one of the traits and is added to
 //! [`Pipeline::standard`]; the queue, `apply` and the database code don't
@@ -12,7 +14,9 @@
 
 use async_trait::async_trait;
 
+use super::artwork_key::SteamGridDbKey;
 use super::sources::{Console, Pc, WikipediaGaps};
+use super::steamgriddb::SteamGridDb;
 use super::{Fetched, Target};
 use crate::library::Game;
 
@@ -56,20 +60,50 @@ pub trait Supplement: Send + Sync {
 pub struct Pipeline {
     providers: Vec<Box<dyn MetadataProvider>>,
     supplements: Vec<Box<dyn Supplement>>,
+    artwork: Vec<Box<dyn Supplement>>,
 }
 
 impl Pipeline {
     /// Console sources first for emulated games, then PC sources, then
-    /// Wikipedia for the gaps.
-    pub fn standard() -> Self {
+    /// Wikipedia for the gaps, then SteamGridDB artwork while there's a key.
+    pub fn standard(steamgriddb_key: SteamGridDbKey) -> Self {
+        Self::new(
+            vec![Box::new(Console), Box::new(Pc)],
+            vec![Box::new(WikipediaGaps)],
+            vec![Box::new(SteamGridDb::new(steamgriddb_key))],
+        )
+    }
+
+    pub fn new(
+        providers: Vec<Box<dyn MetadataProvider>>,
+        supplements: Vec<Box<dyn Supplement>>,
+        artwork: Vec<Box<dyn Supplement>>,
+    ) -> Self {
         Self {
-            providers: vec![Box::new(Console), Box::new(Pc)],
-            supplements: vec![Box::new(WikipediaGaps)],
+            providers,
+            supplements,
+            artwork,
         }
     }
 
     /// Look the game up. `Ok(None)` means nothing matched.
     pub async fn fetch(&self, ctx: &Context<'_>) -> Result<Option<Fetched>, String> {
+        let mut found = self.details(ctx).await?;
+        for source in &self.artwork {
+            if let Err(error) = source.fill(ctx, &mut found).await {
+                tracing::warn!(
+                    game = %ctx.game.title,
+                    source = source.name(),
+                    %error,
+                    "artwork lookup failed"
+                );
+            }
+        }
+        Ok(found)
+    }
+
+    /// Everything from the providers and supplements.
+    async fn details(&self, ctx: &Context<'_>) -> Result<Option<Fetched>, String> {
         let mut found = None;
         for provider in &self.providers {
             if !provider.applies(ctx) {

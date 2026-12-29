@@ -8,7 +8,7 @@ scheduled database backups. Run through it once as a drill before you need it.
 | Piece | Where it lives | Without it |
 | --- | --- | --- |
 | A database backup | The `[backup]` store, key `backups/ferric-YYYYMMDD-HHMMSS.db` (newest 7 kept) | Nothing to restore. |
-| `secret.key` | `<data_dir>/secret.key` on the old server. **Not in scheduled backups** on purpose. Keep a copy in a password manager. | Ferric starts, but S3 stores added on the admin page show as broken until you re-enter their secret keys (Admin → Storage). No data is lost. |
+| `secret.key` | `<data_dir>/secret.key` on the old server. **Not in scheduled backups** on purpose. Keep a copy in a password manager. | Ferric starts, but S3 stores added on the admin page show as broken until you re-enter their secret keys (Admin → Storage), and a SteamGridDB key saved there has to be entered again (Admin → Artwork). No data is lost. |
 | Game files, cloud saves, artwork | The stores they were written to (a bucket, or a local folder you back up yourself) | Versions/saves in a lost *local* store are gone; an integrity check lists them. |
 | `ferric.toml` and your compose file | Your deployment repo / notes | Recreate from `ferric.example.toml` and `docker-compose.example.yml`. |
 
