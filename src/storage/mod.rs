@@ -250,7 +250,17 @@ impl Stores {
     /// Build from ferric.toml plus the stores and choices saved on the
     /// admin page.
     pub async fn load(pool: &SqlitePool, config: &Config) -> Result<Self> {
-        let registry = build_registry(pool, config).await?;
+        Self::build(pool, config, true).await
+    }
+
+    /// Like [`Stores::load`], but writes nothing: a missing `secret.key` is
+    /// not created, and the buckets that need it can't be used.
+    pub async fn load_read_only(pool: &SqlitePool, config: &Config) -> Result<Self> {
+        Self::build(pool, config, false).await
+    }
+
+    async fn build(pool: &SqlitePool, config: &Config, create_key: bool) -> Result<Self> {
+        let registry = build_registry(pool, config, create_key).await?;
         Ok(Self {
             current: Arc::new(RwLock::new(Arc::new(registry))),
         })
@@ -258,7 +268,7 @@ impl Stores {
 
     /// Pick up changes made on the admin page.
     pub async fn reload(&self, pool: &SqlitePool, config: &Config) -> Result<()> {
-        let registry = build_registry(pool, config).await?;
+        let registry = build_registry(pool, config, true).await?;
         *self
             .current
             .write()
@@ -362,7 +372,7 @@ impl Stores {
     }
 }
 
-async fn build_registry(pool: &SqlitePool, config: &Config) -> Result<Registry> {
+async fn build_registry(pool: &SqlitePool, config: &Config, create_key: bool) -> Result<Registry> {
     let mut stores = HashMap::new();
     stores.insert(
         LOCAL.to_string(),
@@ -377,13 +387,18 @@ async fn build_registry(pool: &SqlitePool, config: &Config) -> Result<Registry> 
     }
     let backends = settings::list_backends(pool).await?;
     if !backends.is_empty() {
-        let key = crate::secrets::SecretKey::load_or_create(&config.data_dir)?;
+        use crate::secrets::SecretKey;
+        let key = if create_key {
+            Some(SecretKey::load_or_create(&config.data_dir)?)
+        } else {
+            SecretKey::load(&config.data_dir)?
+        };
         for backend in backends {
             if stores.contains_key(&backend.id) {
                 tracing::warn!(id = %backend.id, "a storage added on the admin page has the same id as one in ferric.toml; using ferric.toml's");
                 continue;
             }
-            let store = match backend.to_config(&key) {
+            let store = match backend.to_config(key.as_ref()) {
                 Ok(entry) => match build(&entry, Origin::Admin) {
                     Ok(store) => store,
                     Err(error) => broken(&backend, error.to_string()),

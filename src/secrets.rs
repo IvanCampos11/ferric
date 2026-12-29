@@ -23,20 +23,26 @@ pub struct SecretKey(Key);
 impl SecretKey {
     /// Load the key from the data directory, creating it if needed.
     pub fn load_or_create(data_dir: &Path) -> Result<Self> {
+        if let Some(key) = Self::load(data_dir)? {
+            return Ok(key);
+        }
+        std::fs::create_dir_all(data_dir)?;
+        let key = XChaCha20Poly1305::generate_key(&mut OsRng);
+        write_private(&key_path(data_dir), key.as_slice())?;
+        Ok(Self(key))
+    }
+
+    /// Load the key without creating one; `None` if there is no key file.
+    pub fn load(data_dir: &Path) -> Result<Option<Self>> {
         let path = key_path(data_dir);
         match std::fs::read(&path) {
             Ok(bytes) => {
                 let bytes: [u8; 32] = bytes.try_into().map_err(|_| {
                     Error::Internal(format!("{} is not a valid key file", path.display()))
                 })?;
-                Ok(Self(Key::from(bytes)))
+                Ok(Some(Self(Key::from(bytes))))
             }
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                std::fs::create_dir_all(data_dir)?;
-                let key = XChaCha20Poly1305::generate_key(&mut OsRng);
-                write_private(&path, key.as_slice())?;
-                Ok(Self(key))
-            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
             Err(error) => Err(error.into()),
         }
     }

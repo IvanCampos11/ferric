@@ -1,19 +1,20 @@
 //! Restore drill: restore the newest database backup into a scratch folder
-//! and check that it is usable, without touching the live database or any
-//! store's contents.
+//! and check that it is usable, without writing to the live database or any
+//! store.
+//!
+//! The store is the one the scheduled backup job uses, so the live database
+//! is read (read-only) for the buckets and choices made on the admin page.
 //!
 //! What it checks:
 //!
-//! * the newest backup in the `[backup]` store can be listed and downloaded;
+//! * the newest backup in that store is recent, and can be downloaded;
+//! * it has users, if the live database does;
 //! * it opens and migrates like a real restore would (on a scratch copy);
 //! * SQLite's integrity check passes, and the row counts are plausible;
 //! * a random sample of cloud saves and game blobs can be read back from
 //!   the stores the restored database names, and matches its SHA-256;
 //! * `secret.key` exists, since without it S3 credentials added on the admin
 //!   page can't be decrypted.
-//!
-//! Stores added on the admin page live in the database, so only the ones in
-//! `ferric.toml` are available for finding the backup itself.
 
 use std::path::{Path, PathBuf};
 
@@ -35,6 +36,9 @@ pub struct Options {
     pub max_mib: u64,
     /// Where the scratch folder goes. Default: the system temp folder.
     pub work_dir: Option<PathBuf>,
+    /// Fail if the newest backup is older than this many days. Default: 3,
+    /// or two backup intervals if that is longer.
+    pub max_age_days: Option<u64>,
 }
 
 impl Default for Options {
@@ -43,6 +47,7 @@ impl Default for Options {
             sample: 5,
             max_mib: 256,
             work_dir: None,
+            max_age_days: None,
         }
     }
 }
@@ -50,6 +55,8 @@ impl Default for Options {
 /// What the drill found. It passed when there are no `problems`.
 #[derive(Debug, Default, Clone)]
 pub struct Report {
+    /// The store searched for backups: its id and location.
+    pub store: Option<String>,
     /// Key of the backup that was restored.
     pub backup: Option<String>,
     pub backup_made_at: Option<OffsetDateTime>,
@@ -70,6 +77,9 @@ impl Report {
     /// Plain text for the terminal.
     pub fn render(&self) -> String {
         let mut lines = Vec::new();
+        if let Some(store) = &self.store {
+            lines.push(format!("backup store: {store}"));
+        }
         if let Some(key) = &self.backup {
             let made = self
                 .backup_made_at
@@ -116,33 +126,53 @@ pub async fn run(config: &Config, options: &Options) -> Result<Report> {
 async fn drill(config: &Config, options: &Options, scratch: &Path) -> Result<Report> {
     let mut report = Report::default();
 
-    // An empty database is enough to build the stores named in ferric.toml,
-    // which is all that is needed to find the backup.
-    let bootstrap_pool = crate::db::connect(&scratch.join("bootstrap.db")).await?;
-    let bootstrap = Stores::load(&bootstrap_pool, config).await?;
-    let latest = crate::backup::latest_backup(&bootstrap).await;
-    let (key, made_at) = match latest {
-        Ok(Some(found)) => found,
-        Ok(None) => {
-            report.problems.push(format!(
-                "no database backup in the [backup] store ({})",
-                bootstrap.backups().id()
-            ));
-            return Ok(report);
-        }
+    let database = config.database_path();
+    if !tokio::fs::try_exists(&database).await? {
+        report.problems.push(format!(
+            "no database at {}, so where backups go isn't known (run the drill with the \
+             server's configuration and data folder)",
+            database.display()
+        ));
+        return Ok(report);
+    }
+    let (stores, live_users) = match read_live(config).await {
+        Ok(live) => live,
         Err(error) => {
             report.problems.push(format!(
-                "couldn't list backups in the [backup] store ({}): {error}",
-                bootstrap.backups().id()
+                "couldn't work out where backups go from {}: {error}",
+                database.display()
             ));
             return Ok(report);
         }
     };
+    let store = stores.backups();
+    let location = format!("{} ({})", store.id(), store.describe());
+    report.store = Some(location.clone());
+    let key = match crate::backup::latest_backup(&stores).await {
+        Ok(Some((key, modified))) => {
+            // The name says when it was made; a copied file has a newer date.
+            let made_at = crate::backup::made_at(&key).unwrap_or(modified);
+            report.backup_made_at = Some(made_at);
+            check_age(made_at, config, options, &mut report);
+            key
+        }
+        Ok(None) => {
+            report
+                .problems
+                .push(format!("no database backup in {location}"));
+            return Ok(report);
+        }
+        Err(error) => {
+            report
+                .problems
+                .push(format!("couldn't list backups in {location}: {error}"));
+            return Ok(report);
+        }
+    };
     report.backup = Some(key.clone());
-    report.backup_made_at = Some(made_at);
 
     let restored_path = scratch.join("ferric.db");
-    match download(&bootstrap, &key, &restored_path).await {
+    match download(&stores, &key, &restored_path).await {
         Ok(bytes) => report.backup_bytes = bytes,
         Err(error) => {
             report
@@ -151,8 +181,6 @@ async fn drill(config: &Config, options: &Options, scratch: &Path) -> Result<Rep
             return Ok(report);
         }
     }
-    bootstrap_pool.close().await;
-
     // Like a real restore: the newer server opens the old file and migrates it.
     let pool = match crate::db::connect(&restored_path).await {
         Ok(pool) => pool,
@@ -163,8 +191,8 @@ async fn drill(config: &Config, options: &Options, scratch: &Path) -> Result<Rep
             return Ok(report);
         }
     };
-    check_database(&pool, &mut report).await?;
-    match Stores::load(&pool, config).await {
+    check_database(&pool, live_users, &mut report).await?;
+    match Stores::load_read_only(&pool, config).await {
         Ok(stores) => sample_objects(&pool, &stores, options, &mut report).await?,
         Err(error) => report
             .problems
@@ -179,6 +207,37 @@ async fn drill(config: &Config, options: &Options, scratch: &Path) -> Result<Rep
         );
     }
     Ok(report)
+}
+
+/// The stores as the running server sees them, and how many users it has.
+async fn read_live(config: &Config) -> Result<(Stores, i64)> {
+    let pool = crate::db::connect_read_only(&config.database_path()).await?;
+    let live = async {
+        let stores = Stores::load_read_only(&pool, config).await?;
+        let users: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM users")
+            .fetch_one(&pool)
+            .await?;
+        Ok((stores, users))
+    }
+    .await;
+    pool.close().await;
+    live
+}
+
+fn check_age(made_at: OffsetDateTime, config: &Config, options: &Options, report: &mut Report) {
+    let hours = match options.max_age_days {
+        Some(days) => days.saturating_mul(24),
+        None => u64::from(config.backup.interval_hours)
+            .saturating_mul(2)
+            .max(3 * 24),
+    };
+    let age = crate::util::now() - made_at;
+    if age.whole_seconds() > i64::try_from(hours.saturating_mul(3600)).unwrap_or(i64::MAX) {
+        report.problems.push(format!(
+            "the newest backup is {} days old (limit: {hours} hours): are backups still running?",
+            age.whole_days()
+        ));
+    }
 }
 
 async fn download(stores: &Stores, key: &str, target: &Path) -> Result<u64> {
@@ -202,7 +261,7 @@ const COUNTED: [(&str, &str); 7] = [
     ("play_sessions", "SELECT COUNT(*) FROM play_sessions"),
 ];
 
-async fn check_database(pool: &SqlitePool, report: &mut Report) -> Result<()> {
+async fn check_database(pool: &SqlitePool, live_users: i64, report: &mut Report) -> Result<()> {
     let integrity: Vec<String> = sqlx::query_scalar("PRAGMA integrity_check")
         .fetch_all(pool)
         .await?;
@@ -229,9 +288,15 @@ async fn check_database(pool: &SqlitePool, report: &mut Report) -> Result<()> {
         report.counts.push((table, count));
     }
     if report.counts.first().is_some_and(|(_, users)| *users == 0) {
-        report
-            .warnings
-            .push("the backup has no users (a server nobody has set up yet?)".into());
+        if live_users > 0 {
+            report.problems.push(format!(
+                "the backup has no users, but the live database has {live_users}"
+            ));
+        } else {
+            report
+                .warnings
+                .push("the backup has no users (a server nobody has set up yet?)".into());
+        }
     }
     Ok(())
 }

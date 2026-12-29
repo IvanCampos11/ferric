@@ -71,9 +71,15 @@ backup settings, and every month or so:
 docker exec <container> ferric restore-drill
 ```
 
-It downloads the newest database backup from the `[backup]` store into a
-temporary folder, opens and migrates it the way a restore would, and checks:
+It finds the store backups go to the same way the scheduled backup does (the
+choice on Admin → Storage, otherwise `[backup] storage` in `ferric.toml`),
+including buckets added on the admin page, and prints it as `backup store:`.
+It then downloads the newest database backup from there into a temporary
+folder, opens and migrates it the way a restore would, and checks:
 
+- the backup is recent (at most 3 days old, or two backup intervals if that
+  is longer);
+- it has users, if the live database does;
 - SQLite's integrity check passes;
 - the row counts (users, clients, games, versions, blobs, cloud saves, play
   sessions) look like your server;
@@ -81,8 +87,12 @@ temporary folder, opens and migrates it the way a restore would, and checks:
   read from the stores the backup names, and each matches its SHA-256;
 - `secret.key` is in the data folder (a warning if not).
 
-It never writes to the live database or to any store, and deletes the
-temporary folder when it finishes. If anything is wrong it prints
+It needs the server's configuration and data folder, because it reads the
+live database (read-only) for the admin page choices and the user count. It
+never writes to the live database or to any store, never migrates the live
+database, and deletes the temporary folder when it finishes. A store that
+can't be reached, or whose secret can't be decrypted, is a problem: the drill
+does not fall back to another store. If anything is wrong it prints
 `PROBLEM:` lines and exits with status 1, so it can run from cron or a
 monitoring check. Options:
 
@@ -91,10 +101,7 @@ monitoring check. Options:
 | `--sample N` | 5 | Cloud saves and game blobs to read back (each). |
 | `--max-mib N` | 256 | Stop reading samples after this much data (matters for buckets that charge for downloads). |
 | `--work-dir DIR` | system temp folder | Where the scratch copy goes. It needs room for one copy of the database. |
-
-Stores added on the admin page are stored in the database itself,
-so the drill can only look for the backup itself in stores defined in
-`ferric.toml`. Use one of those for `[backup] storage`.
+| `--max-age-days N` | 3, or two backup intervals if longer | Fail if the newest backup is older than this. |
 
 The drill checks that the backup and the data it points at are usable. It
 doesn't replace the full walk-through above on a spare machine once, to

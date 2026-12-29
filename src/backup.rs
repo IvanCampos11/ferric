@@ -12,7 +12,7 @@ use std::path::{Path, PathBuf};
 use sha2::{Digest, Sha256};
 use sqlx::SqlitePool;
 use time::macros::format_description;
-use time::OffsetDateTime;
+use time::{OffsetDateTime, PrimitiveDateTime};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 use crate::config::Config;
@@ -36,8 +36,20 @@ fn is_backup_key(key: &str) -> bool {
         .is_some_and(|name| name.starts_with("ferric-") && name.ends_with(".db"))
 }
 
-/// The newest database backup in the `[backup]` store: its key and when it
-/// was made. Keys sort by time.
+/// When a backup was made, from its key. `None` if the name has no time.
+pub fn made_at(key: &str) -> Option<OffsetDateTime> {
+    let stamp = key
+        .strip_prefix(PREFIX)?
+        .strip_prefix("ferric-")?
+        .strip_suffix(".db")?;
+    let format = format_description!("[year][month][day]-[hour][minute][second]");
+    PrimitiveDateTime::parse(stamp, format)
+        .ok()
+        .map(PrimitiveDateTime::assume_utc)
+}
+
+/// The newest database backup in the `[backup]` store: its key and when the
+/// store says it was written. Keys sort by time.
 pub async fn latest_backup(stores: &Stores) -> Result<Option<(String, OffsetDateTime)>> {
     Ok(stores
         .backups()
@@ -233,5 +245,10 @@ mod tests {
         assert!(later > earlier);
         assert!(is_backup_key(&earlier));
         assert!(!is_backup_key("backups/other.db"));
+        assert_eq!(
+            made_at(&earlier),
+            Some(time::macros::datetime!(2026-01-02 03:04:05 UTC))
+        );
+        assert_eq!(made_at("backups/ferric-old.db"), None);
     }
 }

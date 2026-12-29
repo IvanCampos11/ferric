@@ -54,9 +54,10 @@ enum Command {
     /// check a desktop client's own manifest code against
     Manifest { folder: PathBuf },
     /// Restore the newest database backup into a temporary folder and check
-    /// it (integrity, row counts, a sample of saves and game data read back
-    /// from the stores). Doesn't touch the live database or any store.
-    /// Exits with 1 if something is wrong.
+    /// it (age, integrity, row counts, a sample of saves and game data read
+    /// back from the stores). Reads the live database to find where backups
+    /// go; never writes to it or to any store. Exits with 1 if something is
+    /// wrong.
     RestoreDrill {
         /// Cloud saves and game blobs to read back (each)
         #[arg(long, default_value_t = 5)]
@@ -67,6 +68,10 @@ enum Command {
         /// Folder for the scratch copy (default: the system temp folder)
         #[arg(long)]
         work_dir: Option<PathBuf>,
+        /// Fail if the newest backup is older than this many days
+        /// [default: 3, or two backup intervals if that is longer]
+        #[arg(long)]
+        max_age_days: Option<u64>,
     },
     /// Check or reorganise storage (local folders and S3 buckets)
     #[command(subcommand)]
@@ -168,12 +173,14 @@ async fn run(cli: Cli) -> Result<()> {
         sample,
         max_mib,
         work_dir,
+        max_age_days,
     } = &command
     {
         let options = ferric::drill::Options {
             sample: *sample,
             max_mib: *max_mib,
             work_dir: work_dir.clone(),
+            max_age_days: *max_age_days,
         };
         let report = ferric::drill::run(&config, &options).await?;
         println!("{}", report.render());
