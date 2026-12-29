@@ -44,6 +44,8 @@ pub enum Capability {
     /// `POST /reports` for problem reports. Only listed when switched on in
     /// the server config (`[reports] enabled`, the default).
     ProblemReports,
+    /// `/collections`: the player's favourites and custom collections.
+    Collections,
 }
 
 /// Capabilities this server offers with `config`, in a stable order.
@@ -62,6 +64,7 @@ pub fn capabilities(config: &Config) -> Vec<Capability> {
     if config.reports.enabled {
         list.push(Capability::ProblemReports);
     }
+    list.push(Capability::Collections);
     list
 }
 
@@ -129,6 +132,7 @@ mod tests {
             Capability::CloudSaves,
             Capability::SaveChunks,
             Capability::ProblemReports,
+            Capability::Collections,
         ])
         .unwrap();
         assert_eq!(
@@ -141,7 +145,8 @@ mod tests {
                 "uploads",
                 "cloud_saves",
                 "save_chunks",
-                "problem_reports"
+                "problem_reports",
+                "collections"
             ])
         );
     }

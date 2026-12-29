@@ -4,6 +4,7 @@
 mod artwork;
 mod auth;
 mod cleanup;
+mod collections;
 mod content;
 mod csrf;
 mod delete;

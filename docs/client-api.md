@@ -39,7 +39,7 @@ Needs no token. Call it before pairing and on start-up:
   "version": "0.2.0",
   "api_version": 1,
   "min_client_version": "0.1.0",
-  "capabilities": ["library", "delta_updates", "packs", "playtime", "uploads", "cloud_saves", "save_chunks", "problem_reports"]
+  "capabilities": ["library", "delta_updates", "packs", "playtime", "uploads", "cloud_saves", "save_chunks", "problem_reports", "collections"]
 }
 ```
 
@@ -65,6 +65,7 @@ Needs no token. Call it before pairing and on start-up:
 | `cloud_saves` | `/games/{id}/saves`, `/saves/{id}` |
 | `save_chunks` | `/games/{id}/save-uploads`, `/save-uploads/{id}`, `Range` on `/saves/{id}` |
 | `problem_reports` | `POST /reports`; `GET /problems`, `/problems/{id}` (admin clients) |
+| `collections` | `/collections` |
 
 ## 1. Pairing (signing a client in)
 
@@ -144,7 +145,7 @@ was disabled). Drop it and pair again.
   "server": {
     "version": "0.2.0",
     "api_version": 1,
-    "capabilities": ["library", "delta_updates", "packs", "playtime", "uploads", "cloud_saves", "save_chunks", "problem_reports"],
+    "capabilities": ["library", "delta_updates", "packs", "playtime", "uploads", "cloud_saves", "save_chunks", "problem_reports", "collections"],
     "cloud_saves": true,
     "max_save_snapshot_bytes": 268435456
   }
@@ -881,3 +882,75 @@ have seen.
 10 newest reports, each with the fields above (names of the device, user,
 game and version added when they still exist) and its logs. Reports are
 deleted after `reports.keep_days` (90 by default).
+
+## 8. Collections and favourites
+
+With `collections`, each player has a favourites list and their own named
+collections, shared by all of their devices. The API only ever shows and
+changes the signed-in player's own, admins included.
+
+| Method | Path | Description |
+|---|---|---|
+| GET    | `/collections` | All collections with their games |
+| PUT    | `/collections/{id}` | Create a collection, or rename it |
+| DELETE | `/collections/{id}` | Delete a collection (`204`) |
+| PUT    | `/collections/{id}/games/{game_id}` | Add a game (`204`) |
+| DELETE | `/collections/{id}/games/{game_id}` | Remove a game (`204`) |
+
+`GET /collections`:
+
+```json
+{
+  "collections": [
+    { "id": "favourites", "name": "Favourites", "game_ids": ["game_…"] },
+    { "id": "7d9f2a54-3c1e-4b8a-9f60-2e5d8c1a4b37", "name": "Couch co-op",
+      "game_ids": ["game_…", "game_…"] }
+  ],
+  "limits": {
+    "max_collections": 100,
+    "max_games_per_collection": 1000,
+    "max_name_length": 64
+  }
+}
+```
+
+* `favourites` is always there and always first. It can't be renamed or
+  deleted; show your own label for it if you like. It doesn't count towards
+  `max_collections`.
+* The others are sorted by name. Two collections may have the same name.
+* `game_ids` are in the order the games were added. Archived games and games
+  in the trash are left out, and come back in their old place when an admin
+  restores them. A game with nothing to download right now can be listed
+  here but missing from `/library`: don't show it, but don't remove it.
+
+### Creating and renaming
+
+The client picks the id (a UUID is fine: 1–64 letters, digits, `-`, `_`), so
+a collection can be created and filled while offline.
+
+```json
+PUT /collections/7d9f2a54-3c1e-4b8a-9f60-2e5d8c1a4b37
+{ "name": "Couch co-op" }
+```
+
+The answer is the collection, shaped like one entry of `GET /collections`.
+The name is trimmed and must be 1–64 printable characters.
+
+### Syncing and offline changes
+
+Every write can be sent again after a timeout: repeating it changes nothing.
+Queue changes made offline, send them in the order they were made, then read
+`GET /collections` and take it as the truth.
+
+* Changes to different games or collections don't affect each other. For the
+  same one, whatever reaches the server last wins.
+* A deleted collection stays deleted: renaming it or adding a game to it
+  answers `404`. (The server remembers the last 500 deleted ids per player.)
+* Deleting a collection or removing a game that isn't there answers `204`.
+
+| Answer | Meaning | What to do with the queued change |
+|---|---|---|
+| `400` | Bad id or name | Drop it |
+| `404` | The collection was deleted, or the game can't be seen | Drop it |
+| `409` | A limit is reached | Drop it and show `message` |
+| `401`, `5xx`, no answer | As elsewhere | Keep it and retry |
