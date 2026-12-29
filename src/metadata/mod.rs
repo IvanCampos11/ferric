@@ -17,6 +17,7 @@
 //! Lookups run on a background queue, one game at a time, with a pause
 //! between jobs to be polite to both services.
 
+pub mod artwork_key;
 pub mod config;
 pub mod libretro;
 pub mod pcgw;
@@ -87,7 +88,12 @@ impl MetadataQueue {
 }
 
 /// Start the worker (if enabled) and resume lookups left pending.
-pub async fn start(pool: SqlitePool, config: Arc<Config>, stores: Stores) -> Result<MetadataQueue> {
+pub async fn start(
+    pool: SqlitePool,
+    config: Arc<Config>,
+    stores: Stores,
+    steamgriddb_key: artwork_key::SteamGridDbKey,
+) -> Result<MetadataQueue> {
     if !config.metadata.enabled {
         return Ok(MetadataQueue::disabled());
     }
@@ -111,7 +117,7 @@ pub async fn start(pool: SqlitePool, config: Arc<Config>, stores: Stores) -> Res
         });
     }
 
-    let pipeline = provider::Pipeline::standard(&config.metadata);
+    let pipeline = provider::Pipeline::standard(steamgriddb_key);
     tokio::spawn(async move {
         while let Some(job) = receiver.recv().await {
             if let Err(error) = run(&http, &pipeline, &pool, &stores, &job).await {

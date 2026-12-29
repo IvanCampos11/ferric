@@ -9,7 +9,9 @@
 //! * `users`: accounts and invites
 //! * `trash`: deleted games and users, restore or remove now
 //! * `storage`: stores and backups
+//! * `artwork`: the SteamGridDB API key
 
+mod artwork;
 mod cleanup;
 mod games;
 mod libraries;
@@ -83,6 +85,9 @@ pub fn routes() -> Vec<Route> {
         storage::delete_s3,
         storage::backup_now,
         storage::integrity_check,
+        artwork::artwork_page,
+        artwork::save_steamgriddb_key,
+        artwork::remove_steamgriddb_key,
     ]
 }
 

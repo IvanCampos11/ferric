@@ -51,7 +51,8 @@ pub enum Capability {
 }
 
 /// Capabilities this server offers with `config`, in a stable order.
-pub fn capabilities(config: &Config) -> Vec<Capability> {
+/// `steamgriddb_key` is whether a SteamGridDB key is in use right now.
+pub fn capabilities(config: &Config, steamgriddb_key: bool) -> Vec<Capability> {
     let mut list = vec![
         Capability::Library,
         Capability::DeltaUpdates,
@@ -66,7 +67,7 @@ pub fn capabilities(config: &Config) -> Vec<Capability> {
     if config.reports.enabled {
         list.push(Capability::ProblemReports);
     }
-    if config.metadata.enabled && config.metadata.steamgriddb_key().is_some() {
+    if config.metadata.enabled && steamgriddb_key {
         list.push(Capability::SteamgriddbArtwork);
     }
     list
@@ -83,13 +84,13 @@ pub struct InfoResponse {
 }
 
 impl InfoResponse {
-    pub fn new(config: &Config) -> Self {
+    pub fn new(config: &Config, steamgriddb_key: bool) -> Self {
         InfoResponse {
             server: "ferric",
             version: env!("CARGO_PKG_VERSION"),
             api_version: API_VERSION,
             min_client_version: MIN_CLIENT_VERSION,
-            capabilities: capabilities(config),
+            capabilities: capabilities(config, steamgriddb_key),
         }
     }
 }
@@ -97,7 +98,8 @@ impl InfoResponse {
 /// Public on purpose: clients need it before they have a token.
 #[get("/info")]
 pub fn info(state: &State<AppState>) -> Json<InfoResponse> {
-    Json(InfoResponse::new(&state.config))
+    let steamgriddb = state.steamgriddb_key.get().is_some();
+    Json(InfoResponse::new(&state.config, steamgriddb))
 }
 
 #[cfg(test)]
@@ -108,10 +110,10 @@ mod tests {
     fn cloud_saves_follow_config() {
         let mut config = Config::default();
         config.saves.enabled = true;
-        assert!(capabilities(&config).contains(&Capability::CloudSaves));
-        assert!(capabilities(&config).contains(&Capability::SaveChunks));
+        assert!(capabilities(&config, false).contains(&Capability::CloudSaves));
+        assert!(capabilities(&config, false).contains(&Capability::SaveChunks));
         config.saves.enabled = false;
-        let list = capabilities(&config);
+        let list = capabilities(&config, false);
         assert!(!list.contains(&Capability::CloudSaves));
         assert!(!list.contains(&Capability::SaveChunks));
         assert!(list.contains(&Capability::Library));
@@ -120,21 +122,21 @@ mod tests {
     #[test]
     fn problem_reports_follow_config() {
         let mut config = Config::default();
-        assert!(capabilities(&config).contains(&Capability::ProblemReports));
+        assert!(capabilities(&config, false).contains(&Capability::ProblemReports));
         config.reports.enabled = false;
-        assert!(!capabilities(&config).contains(&Capability::ProblemReports));
+        assert!(!capabilities(&config, false).contains(&Capability::ProblemReports));
     }
 
     #[test]
     fn steamgriddb_needs_a_key_and_metadata() {
-        let listed =
-            |config: &Config| capabilities(config).contains(&Capability::SteamgriddbArtwork);
+        let listed = |config: &Config, key| {
+            capabilities(config, key).contains(&Capability::SteamgriddbArtwork)
+        };
         let mut config = Config::default();
-        assert!(!listed(&config));
-        config.metadata.steamgriddb_api_key = Some("key".into());
-        assert!(listed(&config));
+        assert!(!listed(&config, false));
+        assert!(listed(&config, true));
         config.metadata.enabled = false;
-        assert!(!listed(&config));
+        assert!(!listed(&config, true));
     }
 
     #[test]

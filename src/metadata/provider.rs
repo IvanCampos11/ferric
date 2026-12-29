@@ -14,7 +14,7 @@
 
 use async_trait::async_trait;
 
-use super::config::MetadataConfig;
+use super::artwork_key::SteamGridDbKey;
 use super::sources::{Console, Pc, WikipediaGaps};
 use super::steamgriddb::SteamGridDb;
 use super::{Fetched, Target};
@@ -65,16 +65,12 @@ pub struct Pipeline {
 
 impl Pipeline {
     /// Console sources first for emulated games, then PC sources, then
-    /// Wikipedia for the gaps, then SteamGridDB artwork if it has a key.
-    pub fn standard(config: &MetadataConfig) -> Self {
-        let mut artwork: Vec<Box<dyn Supplement>> = Vec::new();
-        if let Some(key) = config.steamgriddb_key() {
-            artwork.push(Box::new(SteamGridDb::new(key)));
-        }
+    /// Wikipedia for the gaps, then SteamGridDB artwork while there's a key.
+    pub fn standard(steamgriddb_key: SteamGridDbKey) -> Self {
         Self::new(
             vec![Box::new(Console), Box::new(Pc)],
             vec![Box::new(WikipediaGaps)],
-            artwork,
+            vec![Box::new(SteamGridDb::new(steamgriddb_key))],
         )
     }
 

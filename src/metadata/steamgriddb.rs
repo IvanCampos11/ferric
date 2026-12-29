@@ -1,6 +1,6 @@
 //! SteamGridDB (https://www.steamgriddb.com): community artwork for PC and
-//! console games. Needs a free API key (`[metadata] steamgriddb_api_key` or
-//! `FERRIC_STEAMGRIDDB_API_KEY`); without one it isn't part of the pipeline.
+//! console games. Needs a free API key (see `artwork_key`); without one it
+//! does nothing.
 //!
 //! Covers are 600x900 "grids", banners are "heroes". Only static images,
 //! nothing marked NSFW, humor or epilepsy, highest score first. The key is
@@ -9,6 +9,7 @@
 use async_trait::async_trait;
 use serde_json::Value;
 
+use super::artwork_key::SteamGridDbKey;
 use super::provider::{Context, Supplement};
 use super::{download_image, Fetched};
 
@@ -21,28 +22,33 @@ struct Art {
 }
 
 pub struct SteamGridDb {
-    key: String,
+    key: SteamGridDbKey,
     api: String,
 }
 
 impl SteamGridDb {
-    pub fn new(key: &str) -> Self {
+    pub fn new(key: SteamGridDbKey) -> Self {
         Self::with_api(key, API)
     }
 
     /// Talk to another API address (tests use a local stand-in).
-    pub fn with_api(key: &str, api: &str) -> Self {
+    pub fn with_api(key: SteamGridDbKey, api: &str) -> Self {
         Self {
-            key: key.to_string(),
+            key,
             api: api.to_string(),
         }
     }
 
     /// `Ok(None)` when SteamGridDB has nothing at `path`.
-    async fn get(&self, http: &reqwest::Client, path: &str) -> Result<Option<Value>, String> {
+    async fn get(
+        &self,
+        http: &reqwest::Client,
+        key: &str,
+        path: &str,
+    ) -> Result<Option<Value>, String> {
         let response = http
             .get(format!("{}{path}", self.api))
-            .bearer_auth(&self.key)
+            .bearer_auth(key)
             .send()
             .await
             .map_err(|error| format!("SteamGridDB request failed: {error}"))?;
@@ -63,11 +69,13 @@ impl SteamGridDb {
     async fn find_game(
         &self,
         http: &reqwest::Client,
+        key: &str,
         steam_app_id: Option<i64>,
         title: &str,
     ) -> Result<Option<i64>, String> {
         if let Some(app_id) = steam_app_id {
-            if let Some(game) = self.get(http, &format!("/games/steam/{app_id}")).await? {
+            let path = format!("/games/steam/{app_id}");
+            if let Some(game) = self.get(http, key, &path).await? {
                 if let Some(id) = game["id"].as_i64() {
                     return Ok(Some(id));
                 }
@@ -79,7 +87,7 @@ impl SteamGridDb {
             return Ok(None);
         }
         let path = format!("/search/autocomplete/{}", encode_segment(term));
-        let Some(results) = self.get(http, &path).await? else {
+        let Some(results) = self.get(http, key, &path).await? else {
             return Ok(None);
         };
         Ok(pick(
@@ -89,16 +97,11 @@ impl SteamGridDb {
     }
 
     /// Best cover and banner for a SteamGridDB game.
-    async fn art(&self, http: &reqwest::Client, game_id: i64) -> Result<Art, String> {
-        let covers = self
-            .get(
-                http,
-                &format!("/grids/game/{game_id}?dimensions=600x900&{FILTERS}"),
-            )
-            .await?;
-        let heroes = self
-            .get(http, &format!("/heroes/game/{game_id}?{FILTERS}"))
-            .await?;
+    async fn art(&self, http: &reqwest::Client, key: &str, game_id: i64) -> Result<Art, String> {
+        let path = format!("/grids/game/{game_id}?dimensions=600x900&{FILTERS}");
+        let covers = self.get(http, key, &path).await?;
+        let path = format!("/heroes/game/{game_id}?{FILTERS}");
+        let heroes = self.get(http, key, &path).await?;
         Ok(Art {
             cover_url: covers.as_ref().and_then(best_url),
             banner_url: heroes.as_ref().and_then(best_url),
@@ -115,6 +118,10 @@ impl Supplement for SteamGridDb {
     }
 
     async fn fill(&self, ctx: &Context<'_>, fetched: &mut Option<Fetched>) -> Result<(), String> {
+        // Read once, so one lookup doesn't mix two keys.
+        let Some(key) = self.key.get() else {
+            return Ok(());
+        };
         let title = fetched
             .as_ref()
             .and_then(|f| f.title.as_deref())
@@ -123,10 +130,10 @@ impl Supplement for SteamGridDb {
             .as_ref()
             .and_then(|f| f.steam_app_id)
             .or(ctx.game.steam_app_id);
-        let Some(id) = self.find_game(ctx.http, app_id, title).await? else {
+        let Some(id) = self.find_game(ctx.http, &key, app_id, title).await? else {
             return Ok(());
         };
-        let art = self.art(ctx.http, id).await?;
+        let art = self.art(ctx.http, &key, id).await?;
         let cover = match art.cover_url {
             Some(url) => download_image(ctx.http, &url).await,
             None => None,

@@ -1,5 +1,5 @@
-//! Encrypting secrets kept in the database (S3 secret keys added on the
-//! admin page).
+//! Encrypting secrets kept in the database (S3 secret keys and the
+//! SteamGridDB API key added on the admin pages).
 //!
 //! The key lives in `<data_dir>/secret.key`, created on first use and
 //! readable only by Ferric. It's deliberately not part of the scheduled

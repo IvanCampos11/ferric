@@ -260,11 +260,14 @@ server.
 **SteamGridDB (optional).** With a free API key from
 https://www.steamgriddb.com/profile/preferences/api, covers (600×900) and
 banners come from SteamGridDB's community artwork first, for PC and console
-games alike. Set `FERRIC_STEAMGRIDDB_API_KEY` in the server's environment (or
+games alike. Enter the key under **Admin → Artwork**: it is stored encrypted,
+takes effect right away and can be replaced or removed there. Or set
+`FERRIC_STEAMGRIDDB_API_KEY` in the server's environment (or
 `steamgriddb_api_key` under `[metadata]`, which keeps the key in the file) and
-restart. Game titles and Steam app IDs are then sent to SteamGridDB too. Only
-static images not marked NSFW, humor or epilepsy are used. Games that already
-have artwork keep it until you press **Re-fetch**.
+restart; a key saved on the admin page wins over both. With a key, game titles
+and Steam app IDs are sent to SteamGridDB too. Only static images not marked
+NSFW, humor or epilepsy are used. Games that already have artwork keep it until
+you press **Re-fetch**.
 
 Save locations use PCGamingWiki's path variables (`{localappdata}`,
 `{xdgdatahome}`, `{game}`, …). See [docs/client-api.md](docs/client-api.md#save-locations).
@@ -293,7 +296,8 @@ stores the secret encrypted. *Where things go* then picks the store for cloud
 saves, artwork, backups and each library's games. Changes apply immediately,
 no restart, and override `ferric.toml`.
 
-Bucket secrets are encrypted with `data_dir/secret.key`. Scheduled database
+Bucket secrets (and a SteamGridDB key saved on the admin page) are encrypted
+with `data_dir/secret.key`. Scheduled database
 backups leave that file out on purpose, so a leaked backup doesn't leak
 credentials; keep a copy of it, or re-enter the secrets after a restore
 (`ferric backup <folder>` exports include it).
