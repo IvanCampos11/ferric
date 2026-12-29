@@ -227,9 +227,7 @@ async fn read_live(config: &Config) -> Result<(Stores, i64)> {
 fn check_age(made_at: OffsetDateTime, config: &Config, options: &Options, report: &mut Report) {
     let hours = match options.max_age_days {
         Some(days) => days.saturating_mul(24),
-        None => u64::from(config.backup.interval_hours)
-            .saturating_mul(2)
-            .max(3 * 24),
+        None => config.backup.interval_hours.saturating_mul(2).max(3 * 24),
     };
     let age = crate::util::now() - made_at;
     if age.whole_seconds() > i64::try_from(hours.saturating_mul(3600)).unwrap_or(i64::MAX) {
