@@ -40,9 +40,9 @@ const COLUMNS: &str = "id, bucket, region, endpoint, prefix, access_key_id, secr
 
 impl Backend {
     /// The store's settings with the secret decrypted, or why it can't be.
-    pub fn to_config(&self, key: &SecretKey) -> std::result::Result<StorageConfig, String> {
+    pub fn to_config(&self, key: Option<&SecretKey>) -> std::result::Result<StorageConfig, String> {
         let secret_access_key = match &self.secret_encrypted {
-            Some(sealed) => Some(key.decrypt(sealed).ok_or(
+            Some(sealed) => Some(key.and_then(|key| key.decrypt(sealed)).ok_or(
                 "its secret key can't be decrypted (was the database restored without \
                  secret.key?); enter it again on the Storage page",
             )?),

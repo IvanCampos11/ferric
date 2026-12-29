@@ -45,6 +45,20 @@ pub(crate) async fn open_pool(path: &Path) -> Result<SqlitePool> {
     Ok(pool)
 }
 
+/// Open an existing database for reading only: nothing is created, migrated
+/// or changed. Safe beside a running server.
+pub(crate) async fn connect_read_only(path: &Path) -> Result<SqlitePool> {
+    let options = SqliteConnectOptions::new()
+        .filename(path)
+        .read_only(true)
+        .busy_timeout(Duration::from_secs(5));
+    let pool = SqlitePoolOptions::new()
+        .max_connections(1)
+        .connect_with(options)
+        .await?;
+    Ok(pool)
+}
+
 /// Apply pending migrations.
 pub(crate) async fn migrate(pool: &SqlitePool) -> Result<()> {
     MIGRATOR
