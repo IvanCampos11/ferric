@@ -1,0 +1,47 @@
+{% extends "admin/layout" %}
+{% block admin %}
+<div class="page-head">
+  <div>
+    <h1>Requests</h1>
+    <p class="subtitle">Games players have asked for.</p>
+  </div>
+</div>
+
+<nav class="tabs" aria-label="Request lists">
+  <a href="/admin/requests" class="{% if status == 'open' %}active{% endif %}">Open</a>
+  <a href="/admin/requests?status=added" class="{% if status == 'added' %}active{% endif %}">Added</a>
+  <a href="/admin/requests?status=declined" class="{% if status == 'declined' %}active{% endif %}">Declined</a>
+</nav>
+
+<section class="panel">
+  {% if requests | length == 0 %}
+    <div class="empty">
+      <strong>No {{ status }} requests</strong>
+      <p>Players send requests from the Requests page.</p>
+    </div>
+  {% else %}
+  <div class="table-wrap"><table>
+    <thead><tr><th>Game</th><th>From</th><th>Requested</th><th></th></tr></thead>
+    <tbody>
+    {% for request in requests %}
+      <tr>
+        <td><strong>{{ request.title }}</strong>
+          {% if request.note %}<div class="muted small request-note">{{ request.note }}</div>{% endif %}</td>
+        <td>{{ request.username }}</td>
+        <td class="nowrap">{{ request.created_at | datetime }} UTC</td>
+        <td class="actions">
+          {% if request.status == 'open' %}
+          <form method="post" action="/admin/requests/{{ request.id }}/status"><input type="hidden" name="status" value="added"><button type="submit" class="small secondary">Added</button></form>
+          <form method="post" action="/admin/requests/{{ request.id }}/status"><input type="hidden" name="status" value="declined"><button type="submit" class="small secondary">Decline</button></form>
+          {% else %}
+          <form method="post" action="/admin/requests/{{ request.id }}/status"><input type="hidden" name="status" value="open"><button type="submit" class="small secondary">Reopen</button></form>
+          {% endif %}
+          <form method="post" action="/admin/requests/{{ request.id }}/delete"><button type="submit" class="small danger">Delete</button></form>
+        </td>
+      </tr>
+    {% endfor %}
+    </tbody>
+  </table></div>
+  {% endif %}
+</section>
+{% endblock admin %}

@@ -18,6 +18,7 @@ mod packs;
 mod pairing;
 mod playtime;
 mod reports;
+mod requests;
 mod save_chunks;
 mod save_history;
 mod saves;

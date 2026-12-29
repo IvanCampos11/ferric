@@ -741,3 +741,6 @@ pre.log {
   background: var(--surface-2);
 }
 tr.selected td { background: var(--accent-soft); }
+
+/* Game requests: keep the note's line breaks */
+.request-note { white-space: pre-wrap; overflow-wrap: anywhere; }
