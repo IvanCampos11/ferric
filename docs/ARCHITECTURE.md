@@ -26,6 +26,7 @@ modules. Read it before opening a feature PR.
 | `src/integrity/` | Re-hashing and bucket listing checks. |
 | `src/backup.rs`, `src/upgrade.rs`, `src/drill.rs` | Scheduled backups, full exports, copies taken before an upgrade, and the restore drill that checks the newest backup. |
 | `src/reports/` | Problem reports from clients. |
+| `src/requests/` | Games players ask for, and the page they ask on. |
 | `src/notify/` | Webhook messages and free-space checks. |
 | `src/admin/` | Admin pages, one file per sidebar section. Pages call into the modules above; they don't hold rules of their own. |
 | `src/jobs.rs` | Every recurring job, started from one place. |

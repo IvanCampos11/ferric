@@ -12,6 +12,7 @@
     {% if user %}
     <nav>
       <a href="/">Library</a>
+      <a href="/requests">Requests</a>
       <a href="/device">Pair device</a>
       {% if user.is_admin %}<a href="/admin"{% if section %} class="active"{% endif %}>Admin</a>{% endif %}
       <a href="/account">{{ user.display_name }}</a>

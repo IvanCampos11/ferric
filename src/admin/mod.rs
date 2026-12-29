@@ -6,6 +6,7 @@
 //! * `libraries`: folders to import and scans
 //! * `uploads`: uploads in progress from desktop clients
 //! * `problems`: problems reported by desktop clients
+//! * `requests`: games players asked for
 //! * `users`: accounts and invites
 //! * `trash`: deleted games and users, restore or remove now
 //! * `storage`: stores and backups
@@ -17,6 +18,7 @@ mod games;
 mod libraries;
 mod overview;
 mod problems;
+mod requests;
 mod storage;
 mod trash;
 mod uploads;
@@ -67,6 +69,9 @@ pub fn routes() -> Vec<Route> {
         problems::problem_page,
         problems::resolve_problem,
         problems::reopen_problem,
+        requests::requests_page,
+        requests::set_request_status,
+        requests::delete_request,
         users::users_page,
         users::create_invite,
         users::delete_invite,

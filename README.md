@@ -149,6 +149,13 @@ play history from Ferric, and can optionally delete its folder from disk.
 Deleted folders that stay on disk, and deleted versions, are skipped by
 automatic import until you import them by hand again.
 
+### Game requests
+
+Signed-in players can ask for a game under **Requests**: a title and an
+optional note. They see their own requests and whether each is open, added or
+declined; each player can have 10 open at a time. Admins answer or delete them
+under **Admin → Requests**. Ferric sends no notification for new requests.
+
 ### Old versions
 
 **Delete…** next to a version (on the game's admin page) shows what removing
