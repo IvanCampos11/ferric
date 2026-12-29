@@ -6,8 +6,9 @@ Steam-style library for your friends and family. A desktop client signs in
 with a pairing code and downloads games in verified, resumable chunks.
 
 > **Status: early development.** The server, web UI and client API work and
-> are tested. There is no desktop client yet: the protocol is documented in
-> [docs/client-api.md](docs/client-api.md).
+> are tested. The desktop client is
+> [Ferric Desktop](https://github.com/IvanCampos11/ferric-desktop). To write
+> your own, see [docs/client-api.md](docs/client-api.md).
 
 ## Features
 
