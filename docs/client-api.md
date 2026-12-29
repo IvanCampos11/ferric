@@ -52,6 +52,8 @@ Needs no token. Call it before pairing and on start-up:
   Names never change meaning once released; new features add new names.
   `cloud_saves` (and `save_chunks` with it) is missing when the admin
   switched saves off, `problem_reports` when reports are switched off.
+  `steamgriddb_artwork` is only there while the server has a SteamGridDB key; an admin can add or
+  remove it at any time.
 - A `404` here means an older Ferric server (0.2.0-rc.2 or earlier): assume
   `api_version` 1 and the features in `GET /me`.
 
@@ -65,6 +67,7 @@ Needs no token. Call it before pairing and on start-up:
 | `cloud_saves` | `/games/{id}/saves`, `/saves/{id}` |
 | `save_chunks` | `/games/{id}/save-uploads`, `/save-uploads/{id}`, `Range` on `/saves/{id}` |
 | `problem_reports` | `POST /reports`; `GET /problems`, `/problems/{id}` (admin clients) |
+| `steamgriddb_artwork` | none: `cover_url` and `banner_url` may hold SteamGridDB artwork |
 | `collections` | `/collections` |
 
 ## 1. Pairing (signing a client in)

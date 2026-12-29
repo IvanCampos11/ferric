@@ -6,15 +6,19 @@
 //! * `libraries`: folders to import and scans
 //! * `uploads`: uploads in progress from desktop clients
 //! * `problems`: problems reported by desktop clients
+//! * `requests`: games players asked for
 //! * `users`: accounts and invites
 //! * `trash`: deleted games and users, restore or remove now
 //! * `storage`: stores and backups
+//! * `artwork`: the SteamGridDB API key
 
+mod artwork;
 mod cleanup;
 mod games;
 mod libraries;
 mod overview;
 mod problems;
+mod requests;
 mod storage;
 mod trash;
 mod uploads;
@@ -65,6 +69,9 @@ pub fn routes() -> Vec<Route> {
         problems::problem_page,
         problems::resolve_problem,
         problems::reopen_problem,
+        requests::requests_page,
+        requests::set_request_status,
+        requests::delete_request,
         users::users_page,
         users::create_invite,
         users::delete_invite,
@@ -83,6 +90,9 @@ pub fn routes() -> Vec<Route> {
         storage::delete_s3,
         storage::backup_now,
         storage::integrity_check,
+        artwork::artwork_page,
+        artwork::save_steamgriddb_key,
+        artwork::remove_steamgriddb_key,
     ]
 }
 

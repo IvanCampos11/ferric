@@ -1,0 +1,39 @@
+{% extends "base" %}
+{% block content %}
+<h1>Game requests</h1>
+
+<section class="card narrow-left">
+  <h2>Ask for a game</h2>
+  {% if full %}
+  <p class="muted">You have {{ max_open }} open requests, the most allowed. You can send more once one is answered.</p>
+  {% else %}
+  <form method="post" action="/requests" class="stack">
+    <label>Title <input name="title" type="text" required maxlength="{{ max_title }}"></label>
+    <label>Note <span class="hint">Optional: platform, edition, anything that helps.</span>
+      <textarea name="note" rows="3" maxlength="{{ max_note }}"></textarea></label>
+    <button type="submit">Send request</button>
+  </form>
+  {% endif %}
+</section>
+
+<section class="card">
+  <h2>Your requests</h2>
+  {% if requests | length == 0 %}
+  <p class="muted">You haven't asked for anything yet.</p>
+  {% else %}
+  <div class="table-wrap"><table>
+    <thead><tr><th>Game</th><th>Status</th><th>Requested</th></tr></thead>
+    <tbody>
+    {% for request in requests %}
+      <tr>
+        <td><strong>{{ request.title }}</strong>
+          {% if request.note %}<div class="muted small request-note">{{ request.note }}</div>{% endif %}</td>
+        <td><span class="badge {% if request.status == 'added' %}ok{% elif request.status == 'declined' %}bad{% else %}info{% endif %}">{{ request.status }}</span></td>
+        <td class="nowrap">{{ request.created_at | datetime }} UTC</td>
+      </tr>
+    {% endfor %}
+    </tbody>
+  </table></div>
+  {% endif %}
+</section>
+{% endblock content %}

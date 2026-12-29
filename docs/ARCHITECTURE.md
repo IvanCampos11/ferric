@@ -27,6 +27,7 @@ modules. Read it before opening a feature PR.
 | `src/integrity/` | Re-hashing and bucket listing checks. |
 | `src/backup.rs`, `src/upgrade.rs`, `src/drill.rs` | Scheduled backups, full exports, copies taken before an upgrade, and the restore drill that checks the newest backup. |
 | `src/reports/` | Problem reports from clients. |
+| `src/requests/` | Games players ask for, and the page they ask on. |
 | `src/notify/` | Webhook messages and free-space checks. |
 | `src/admin/` | Admin pages, one file per sidebar section. Pages call into the modules above; they don't hold rules of their own. |
 | `src/jobs.rs` | Every recurring job, started from one place. |
@@ -74,7 +75,10 @@ Callers only see `Store`; they never name a backend.
    afterwards) in `src/metadata/`. Put the HTTP and parsing code in its own
    file, like `steam.rs`.
 2. Add it to `Pipeline::standard` in `metadata/provider.rs` in the order it
-   should be asked.
+   should be asked. A `Supplement` in the `artwork` list runs after everything
+   else and may replace covers and banners (`steamgriddb.rs`). If its key can be
+   changed on the admin page, it stays in the pipeline and skips itself while
+   there is none (`artwork_key.rs`).
 3. A provider that needs a key reads it from config and stays out of the
    pipeline when the key is empty. Everything should still work without it.
 
@@ -125,7 +129,8 @@ round: the client checks for the capability before it uses the feature.
 - Cloud saves are zips with a history per player and game. Pruned snapshots
   are kept for a while before they're removed.
 - `secret.key` in the data directory is deliberately not in backups; without
-  it only the S3 secrets added on the admin page need to be entered again.
+  it only the secrets added on the admin pages (S3, SteamGridDB) need to be
+  entered again.
 - `docs/RESTORE.md` is the checklist for rebuilding a server.
 
 ## Tests and CI

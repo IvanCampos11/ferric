@@ -37,6 +37,10 @@ settle_seconds = 120
 # Fetch descriptions, cover art and save locations from PCGamingWiki and the
 # Steam store (both free, no API key). This sends game titles to those sites.
 enabled = true
+# Optional: covers and banners from SteamGridDB (free key from
+# https://www.steamgriddb.com/profile/preferences/api). Better enter it under
+# Admin -> Artwork (which wins over this) or set FERRIC_STEAMGRIDDB_API_KEY.
+# steamgriddb_api_key = "..."
 
 [saves]
 # Cloud saves: desktop clients upload each player's saves after playing and

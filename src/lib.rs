@@ -17,6 +17,7 @@ pub mod metadata;
 pub mod notify;
 pub mod rate_limit;
 pub mod reports;
+pub mod requests;
 pub mod saves;
 pub mod secrets;
 pub mod state;
@@ -66,7 +67,14 @@ pub async fn build_rocket(config: Config, pool: SqlitePool) -> Result<Rocket<Bui
         notify.clone(),
     )
     .await?;
-    let metadata = metadata::start(pool.clone(), Arc::clone(&config), stores.clone()).await?;
+    let steamgriddb_key = metadata::artwork_key::SteamGridDbKey::load(&pool, &config).await?;
+    let metadata = metadata::start(
+        pool.clone(),
+        Arc::clone(&config),
+        stores.clone(),
+        steamgriddb_key.clone(),
+    )
+    .await?;
 
     // Rocket is configured from ferric.toml only (no Rocket.toml / ROCKET_* env).
     let mut figment = Figment::from(rocket::Config::default())
@@ -95,6 +103,7 @@ pub async fn build_rocket(config: Config, pool: SqlitePool) -> Result<Rocket<Bui
         manifests,
         manifest_cache: Default::default(),
         metadata,
+        steamgriddb_key,
         last_scan: Arc::new(RwLock::new(None)),
         scan_lock: Arc::new(tokio::sync::Mutex::new(())),
         integrity_lock: Arc::new(tokio::sync::Mutex::new(())),
@@ -113,6 +122,7 @@ pub async fn build_rocket(config: Config, pool: SqlitePool) -> Result<Rocket<Bui
         .mount("/", library::routes::routes())
         .mount("/", clients::routes::routes())
         .mount("/", admin::routes())
+        .mount("/", requests::routes::routes())
         .mount("/", assets::routes())
         .mount("/api/v1/client", clients::api::routes())
         .mount("/api/v1/client", uploads::api::routes())
