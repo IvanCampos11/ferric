@@ -1,0 +1,23 @@
+{
+  "collections": [
+    {
+      "game_ids": [
+        "game_00000000000000000000000000000003"
+      ],
+      "id": "favourites",
+      "name": "Favourites"
+    },
+    {
+      "game_ids": [
+        "game_00000000000000000000000000000003"
+      ],
+      "id": "7d9f2a54-3c1e-4b8a-9f60-2e5d8c1a4b37",
+      "name": "Couch co-op"
+    }
+  ],
+  "limits": {
+    "max_collections": 100,
+    "max_games_per_collection": 1000,
+    "max_name_length": 64
+  }
+}

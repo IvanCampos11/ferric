@@ -20,7 +20,7 @@ use ferric::library::manifest;
 use rocket::http::{ContentType, Header, Status};
 use serde_json::{json, Value};
 
-use super::{location, save_chunks, saves, uploads, TestApp};
+use super::{collections, location, save_chunks, saves, uploads, TestApp};
 
 const UPDATE_ENV: &str = "FERRIC_UPDATE_FIXTURES";
 const FIXED_TIME: &str = "2026-01-01T00:00:00Z";
@@ -247,6 +247,22 @@ async fn player_fixtures(fixtures: &mut Fixtures) {
         let (status, body) = app.api_get(&uri, &token).await;
         fixtures.add(name, status, Status::Ok, body);
     }
+
+    // A favourite and one custom collection.
+    let base = "/api/v1/client/collections";
+    let collection = format!("{base}/7d9f2a54-3c1e-4b8a-9f60-2e5d8c1a4b37");
+    let name = json!({ "name": "Couch co-op" });
+    let (status, _) = collections::put(&app, &collection, &token, Some(name.clone())).await;
+    assert_eq!(status, Status::Ok);
+    for uri in [format!("{base}/favourites"), collection.clone()] {
+        let member = format!("{uri}/games/{game_id}");
+        let (status, _) = collections::put(&app, &member, &token, None).await;
+        assert_eq!(status, Status::NoContent);
+    }
+    let (status, body) = collections::put(&app, &collection, &token, Some(name)).await;
+    fixtures.add("collection", status, Status::Ok, body);
+    let (status, body) = app.api_get(base, &token).await;
+    fixtures.add("collections", status, Status::Ok, body);
 
     // Cloud saves: empty, one snapshot, a conflict.
     let saves_uri = format!("/api/v1/client/games/{game_id}/saves");

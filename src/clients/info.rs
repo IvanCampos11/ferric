@@ -48,6 +48,8 @@ pub enum Capability {
     /// community artwork. Only listed when metadata lookups are on and have a
     /// SteamGridDB API key.
     SteamgriddbArtwork,
+    /// `/collections`: the player's favourites and custom collections.
+    Collections,
 }
 
 /// Capabilities this server offers with `config`, in a stable order.
@@ -70,6 +72,7 @@ pub fn capabilities(config: &Config, steamgriddb_key: bool) -> Vec<Capability> {
     if config.metadata.enabled && steamgriddb_key {
         list.push(Capability::SteamgriddbArtwork);
     }
+    list.push(Capability::Collections);
     list
 }
 
@@ -151,6 +154,7 @@ mod tests {
             Capability::SaveChunks,
             Capability::ProblemReports,
             Capability::SteamgriddbArtwork,
+            Capability::Collections,
         ])
         .unwrap();
         assert_eq!(
@@ -164,7 +168,8 @@ mod tests {
                 "cloud_saves",
                 "save_chunks",
                 "problem_reports",
-                "steamgriddb_artwork"
+                "steamgriddb_artwork",
+                "collections"
             ])
         );
     }

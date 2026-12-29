@@ -33,6 +33,8 @@ with a pairing code and downloads games in verified, resumable chunks.
 - **Invite-only accounts.** Admins hand out single-use invite links.
 - **Playtime tracking** reported by clients, with totals and last played for
   players, and per-game and per-player stats for admins.
+- **Favourites and collections.** Each player's own lists, which desktop
+  clients can sync across devices.
 - **Cloud saves.** Clients back up save games after playing and sync them
   between devices. On a conflict the player picks the local or the cloud
   copy, like Steam. Older snapshots are kept as backups that players (and
@@ -481,6 +483,7 @@ The code is organised by feature, and each module owns its SQL, logic and routes
 | `src/metadata/` | PCGamingWiki and Steam lookups, background queue |
 | `src/assets.rs` | Content-addressed artwork, in the `[artwork]` store |
 | `src/saves/` | Cloud saves: snapshots, conflicts, the client and web endpoints |
+| `src/collections/` | Each player's favourites and collections, for desktop clients |
 | `src/uploads/` | Uploading versions from the desktop client |
 | `src/clients/` | Device pairing and the client JSON API |
 | `src/admin/` | Admin pages, one file per sidebar section (overview, games, versions, libraries, uploads, users, storage) |

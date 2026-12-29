@@ -17,7 +17,8 @@
       "uploads",
       "cloud_saves",
       "save_chunks",
-      "problem_reports"
+      "problem_reports",
+      "collections"
     ],
     "cloud_saves": true,
     "max_save_snapshot_bytes": 1048576,

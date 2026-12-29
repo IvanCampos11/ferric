@@ -20,6 +20,7 @@ modules. Read it before opening a feature PR.
 | `src/library/` | Games, versions, folders, scans, manifests and the manifest worker. |
 | `src/uploads/` | Admin uploads of new versions from the desktop client. |
 | `src/saves/` | Cloud saves: snapshots, resumable uploads, pruning. |
+| `src/collections/` | Each player's favourites and collections. |
 | `src/storage/` | Where bytes live: local folders and S3 buckets, behind the `Backend` trait. |
 | `src/metadata/` | Descriptions, artwork and save locations, behind the `MetadataProvider` and `Supplement` traits. |
 | `src/assets.rs` | Cover art and banners, named by SHA-256. |

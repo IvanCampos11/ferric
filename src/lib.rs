@@ -5,6 +5,7 @@ pub mod assets;
 pub mod auth;
 pub mod backup;
 pub mod clients;
+pub mod collections;
 pub mod config;
 pub mod db;
 pub mod drill;
@@ -127,6 +128,7 @@ pub async fn build_rocket(config: Config, pool: SqlitePool) -> Result<Rocket<Bui
         .mount("/api/v1/client", uploads::api::routes())
         .mount("/api/v1/client", saves::api::routes())
         .mount("/api/v1/client", reports::api::routes())
+        .mount("/api/v1/client", collections::api::routes())
         .mount("/", saves::routes::routes())
         .mount("/static", FileServer::from(&config.server.static_dir))
         .register("/", web::catchers()))
