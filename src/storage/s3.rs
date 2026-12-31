@@ -28,9 +28,24 @@ const PART_SIZE: usize = 16 * 1024 * 1024;
 /// Parts of one upload in flight at once.
 const UPLOAD_CONCURRENCY: usize = 4;
 
+/// How long the bucket may go quiet. Downloads have no overall limit: a big
+/// file read slowly is fine as long as data keeps arriving.
+const IDLE_TIMEOUT: Duration = Duration::from_secs(120);
+/// How long one upload request may take. Long enough for four parts to share
+/// a 1 Mbit/s uplink (about nine minutes), with room to spare.
+const UPLOAD_TIMEOUT: Duration = Duration::from_secs(15 * 60);
+
+#[derive(Clone, Copy)]
+struct Timeouts {
+    idle: Duration,
+    upload: Duration,
+}
+
 #[derive(Clone)]
 pub struct S3Store {
     client: Arc<AmazonS3>,
+    /// Same bucket with a time limit suited to sending whole parts.
+    uploader: Arc<AmazonS3>,
     redirect_downloads: bool,
     bucket: String,
     endpoint: Option<String>,
@@ -40,36 +55,38 @@ pub struct S3Store {
 
 impl S3Store {
     pub fn new(config: &StorageConfig) -> Result<Self> {
+        Self::with_timeouts(
+            config,
+            Timeouts {
+                idle: IDLE_TIMEOUT,
+                upload: UPLOAD_TIMEOUT,
+            },
+        )
+    }
+
+    fn with_timeouts(config: &StorageConfig, timeouts: Timeouts) -> Result<Self> {
         let bucket = config
             .bucket
             .clone()
             .ok_or_else(|| Error::Internal(format!("storage {:?} needs a bucket", config.id)))?;
-        // AWS_* environment variables fill in anything the config leaves out.
-        let mut builder = AmazonS3Builder::from_env()
-            .with_bucket_name(&bucket)
-            .with_region(config.region.as_deref().unwrap_or("us-east-1"))
-            .with_virtual_hosted_style_request(config.virtual_hosted_style)
-            .with_allow_http(config.allow_http)
-            .with_client_options(
-                ClientOptions::new()
-                    .with_connect_timeout(Duration::from_secs(10))
-                    .with_timeout(Duration::from_secs(120))
-                    .with_allow_http(config.allow_http),
-            );
-        if let Some(endpoint) = &config.endpoint {
-            builder = builder.with_endpoint(endpoint);
-        }
-        if let Some(key) = &config.access_key_id {
-            builder = builder.with_access_key_id(key);
-        }
-        if let Some(secret) = &config.secret_access_key {
-            builder = builder.with_secret_access_key(secret);
-        }
-        let client = builder
-            .build()
-            .map_err(|error| Error::Internal(format!("storage {:?}: {error}", config.id)))?;
+        let options = || {
+            ClientOptions::new()
+                .with_connect_timeout(Duration::from_secs(10))
+                .with_allow_http(config.allow_http)
+        };
+        let client = build(
+            config,
+            &bucket,
+            options()
+                .with_timeout_disabled()
+                .with_read_timeout(timeouts.idle),
+        )?;
+        // The read timeout would also count the time spent sending a request,
+        // so uploads only get the overall limit.
+        let uploader = build(config, &bucket, options().with_timeout(timeouts.upload))?;
         Ok(Self {
             client: Arc::new(client),
+            uploader: Arc::new(uploader),
             redirect_downloads: config.redirect_downloads,
             bucket,
             endpoint: config.endpoint.clone(),
@@ -99,12 +116,34 @@ impl S3Store {
         }
     }
     async fn put_bytes_at(&self, path: &ObjectPath, bytes: Bytes) -> io::Result<()> {
-        self.client
+        self.uploader
             .put(path, PutPayload::from_bytes(bytes))
             .await
             .map(|_| ())
             .map_err(to_io)
     }
+}
+
+fn build(config: &StorageConfig, bucket: &str, options: ClientOptions) -> Result<AmazonS3> {
+    // AWS_* environment variables fill in anything the config leaves out.
+    let mut builder = AmazonS3Builder::from_env()
+        .with_bucket_name(bucket)
+        .with_region(config.region.as_deref().unwrap_or("us-east-1"))
+        .with_virtual_hosted_style_request(config.virtual_hosted_style)
+        .with_allow_http(config.allow_http)
+        .with_client_options(options);
+    if let Some(endpoint) = &config.endpoint {
+        builder = builder.with_endpoint(endpoint);
+    }
+    if let Some(key) = &config.access_key_id {
+        builder = builder.with_access_key_id(key);
+    }
+    if let Some(secret) = &config.secret_access_key {
+        builder = builder.with_secret_access_key(secret);
+    }
+    builder
+        .build()
+        .map_err(|error| Error::Internal(format!("storage {:?}: {error}", config.id)))
 }
 
 #[async_trait]
@@ -130,7 +169,7 @@ impl Backend for S3Store {
             return self.put_bytes_at(&path, Bytes::from(bytes)).await;
         }
 
-        let upload = self.client.put_multipart(&path).await.map_err(to_io)?;
+        let upload = self.uploader.put_multipart(&path).await.map_err(to_io)?;
         let mut writer = WriteMultipart::new_with_chunk_size(upload, PART_SIZE);
         let mut buffer = vec![0u8; 1024 * 1024];
         let result: io::Result<()> = async {
@@ -253,3 +292,6 @@ fn to_io(error: object_store::Error) -> io::Error {
         other => io::Error::other(other),
     }
 }
+
+#[cfg(test)]
+mod tests;
